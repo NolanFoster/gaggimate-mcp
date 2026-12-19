@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { test } from 'node:test';
+import http from 'node:http';
+import { after, before, test } from 'node:test';
+import { WebSocketServer } from 'ws';
+
+let server;
+let wsServer;
+let port;
+
+function shotIndexFixture() {
+  const headerBytes = 32;
+  const entryBytes = 128;
+  const buffer = Buffer.alloc(headerBytes + entryBytes * 2);
+  buffer.writeUInt32LE(0x58444953, 0);
+  buffer.writeUInt16LE(1, 4);
+  buffer.writeUInt16LE(entryBytes, 6);
+  buffer.writeUInt32LE(2, 8);
+  buffer.writeUInt32LE(3, 12);
+
+  const entries = [
+    { id: 10, timestamp: 1_700_000_010, name: 'Morning Espresso', flags: 1 },
+    { id: 11, timestamp: 1_700_000_020, name: 'Turbo Bloom', flags: 5 },
+  ];
+  entries.forEach((entry, index) => {
+    const offset = headerBytes + index * entryBytes;
+    buffer.writeUInt32LE(entry.id, offset);
+    buffer.writeUInt32LE(entry.timestamp, offset + 4);
+    buffer.writeUInt32LE(28_000, offset + 8);
+    buffer.writeUInt16LE(380, offset + 12);
+    buffer.writeUInt8(5, offset + 14);
+    buffer.writeUInt8(entry.flags, offset + 15);
+    buffer.write('profile-1', offset + 16, 32, 'utf8');
+    buffer.write(entry.name, offset + 48, 48, 'utf8');
+    buffer.writeUInt16LE(930, offset + 96);
+    buffer.writeUInt16LE(90, offset + 98);
+    buffer.writeUInt16LE(250, offset + 100);
+  });
+  return buffer;
+}
 
 function waitForJsonRpc(child, id, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
@@ -41,10 +78,60 @@ function send(child, message) {
   child.stdin.write(`${JSON.stringify(message)}\n`);
 }
 
-test('stdio MCP transport advertises only the read-only device tools', async () => {
+before(async () => {
+  server = http.createServer((request, response) => {
+    if (request.url?.startsWith('/api/history/recent.bin')) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(shotIndexFixture());
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  wsServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/ws') return socket.destroy();
+    wsServer.handleUpgrade(request, socket, head, ws => wsServer.emit('connection', ws, request));
+  });
+  wsServer.on('connection', socket => {
+    socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
+    setTimeout(() => {
+      if (socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.2, tt: 93, pr: 0.1, fl: 0 }));
+      }
+    }, 15);
+    socket.on('message', raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.tp === 'req:profiles:list') {
+        socket.send(JSON.stringify({
+          tp: 'res:profiles:list',
+          rid: message.rid,
+          profiles: [{ id: 'profile-1', label: 'Default', utility: false }],
+        }));
+      }
+      if (message.tp === 'req:profiles:load') {
+        socket.send(JSON.stringify({
+          tp: 'res:profiles:load',
+          rid: message.rid,
+          profile: { id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [] },
+        }));
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  port = server.address().port;
+});
+
+after(async () => {
+  wsServer.close();
+  server.close();
+  await once(server, 'close');
+});
+
+test('stdio MCP transport lists and executes read-only device tools end-to-end', async () => {
   const child = spawn(process.execPath, ['src/index.js'], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, GAGGIMATE_URL: 'http://127.0.0.1:1' },
+    env: { ...process.env, GAGGIMATE_URL: `http://127.0.0.1:${port}`, GAGGIMATE_TIMEOUT_MS: '2000' },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let stderr = '';
@@ -66,13 +153,55 @@ test('stdio MCP transport advertises only the read-only device tools', async () 
   assert.equal(initResponse.result.serverInfo.name, 'gaggimate-mcp');
   send(child, { jsonrpc: '2.0', method: 'notifications/initialized' });
 
-  const toolsResponse = waitForJsonRpc(child, 2);
+  const toolsListPromise = waitForJsonRpc(child, 2);
   send(child, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-  const result = await toolsResponse;
-  assert.equal(result.error, undefined, stderr);
-  assert.deepEqual(result.result.tools.map(tool => tool.name).sort(), [
+  const toolsList = await toolsListPromise;
+  assert.equal(toolsList.error, undefined, stderr);
+  assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), [
     'get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots',
   ]);
+  for (const tool of toolsList.result.tools) {
+    assert.equal(tool.annotations?.readOnlyHint, true);
+    assert.equal(tool.annotations?.destructiveHint, false);
+  }
+
+  const statusPromise = waitForJsonRpc(child, 3);
+  send(child, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_machine_status', arguments: {} } });
+  const statusCall = await statusPromise;
+  assert.equal(statusCall.error, undefined, stderr);
+  assert.notEqual(statusCall.result.isError, true);
+  const statusData = JSON.parse(statusCall.result.content[0].text);
+  assert.equal(statusData.sys.s, 'ready');
+  assert.equal(statusData.ct, 93.2);
+
+  const listProfilesPromise = waitForJsonRpc(child, 4);
+  send(child, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_profiles', arguments: {} } });
+  const listProfilesCall = await listProfilesPromise;
+  assert.equal(listProfilesCall.error, undefined, stderr);
+  assert.deepEqual(JSON.parse(listProfilesCall.result.content[0].text), [
+    { id: 'profile-1', label: 'Default', utility: false },
+  ]);
+
+  const getProfilePromise = waitForJsonRpc(child, 5);
+  send(child, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_profile', arguments: { id: 'profile-1' } } });
+  const getProfileCall = await getProfilePromise;
+  assert.equal(getProfileCall.error, undefined, stderr);
+  assert.equal(JSON.parse(getProfileCall.result.content[0].text).temperature, 93);
+
+  const invalidProfilePromise = waitForJsonRpc(child, 6);
+  send(child, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_profile', arguments: { id: '../bad' } } });
+  const invalidProfileCall = await invalidProfilePromise;
+  assert.ok(invalidProfileCall.error || invalidProfileCall.result?.isError);
+
+  const shotsPromise = waitForJsonRpc(child, 7);
+  send(child, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_recent_shots', arguments: { limit: 1 } } });
+  const shotsCall = await shotsPromise;
+  assert.equal(shotsCall.error, undefined, stderr);
+  const shotsData = JSON.parse(shotsCall.result.content[0].text);
+  assert.equal(shotsData.version, 1);
+  assert.equal(shotsData.entries.length, 1);
+  assert.equal(shotsData.entries[0].id, '11');
+  assert.equal(shotsData.entries[0].profileName, 'Turbo Bloom');
 
   const exited = once(child, 'exit');
   child.stdin.end();
