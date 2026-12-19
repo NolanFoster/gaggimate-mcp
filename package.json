@@ -1,0 +1,18 @@
+{
+  "name": "gaggimate-mcp",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Read-only local-network MCP server for GaggiMate espresso machines",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test",
+    "check": "node --check src/index.js && node --check src/client.js && node --check src/security.js && node --check src/shot-index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "ws": "^8.18.3",
+    "zod": "^4.6.7"
+  }
+}

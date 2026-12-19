@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
+import { after, before, test } from 'node:test';
+import { WebSocketServer } from 'ws';
+import { GaggimateClient } from '../src/client.js';
+import { parseRecentShotIndex } from '../src/shot-index.js';
+import { parseTimeout, validateDeviceUrl } from '../src/security.js';
+
+let server;
+let wsServer;
+let client;
+let port;
+const httpRequests = [];
+
+function putCString(buffer, offset, length, value) {
+  buffer.write(value, offset, length, 'utf8');
+}
+
+function shotIndexFixture() {
+  const headerBytes = 32;
+  const entryBytes = 128;
+  const buffer = Buffer.alloc(headerBytes + entryBytes * 3);
+  buffer.writeUInt32LE(0x58444953, 0);
+  buffer.writeUInt16LE(2, 4);
+  buffer.writeUInt16LE(entryBytes, 6);
+  buffer.writeUInt32LE(3, 8);
+  buffer.writeUInt32LE(4, 12);
+
+  const entries = [
+    { id: 1, timestamp: 1_700_000_001, name: 'Older', flags: 1 },
+    { id: 2, timestamp: 1_700_000_003, name: 'Deleted', flags: 2 },
+    { id: 3, timestamp: 1_700_000_002, name: 'Ethiopia Guji', flags: 5 },
+  ];
+  entries.forEach((entry, index) => {
+    const offset = headerBytes + index * entryBytes;
+    buffer.writeUInt32LE(entry.id, offset);
+    buffer.writeUInt32LE(entry.timestamp, offset + 4);
+    buffer.writeUInt32LE(30_250, offset + 8);
+    buffer.writeUInt16LE(364, offset + 12);
+    buffer.writeUInt8(4, offset + 14);
+    buffer.writeUInt8(entry.flags, offset + 15);
+    putCString(buffer, offset + 16, 32, 'profile-1');
+    putCString(buffer, offset + 48, 48, entry.name);
+    buffer.writeUInt16LE(925, offset + 96);
+    buffer.writeUInt16LE(91, offset + 98);
+    buffer.writeUInt16LE(315, offset + 100);
+  });
+  return buffer;
+}
+
+before(async () => {
+  server = http.createServer((request, response) => {
+    httpRequests.push({ method: request.method, url: request.url });
+    if (request.url?.startsWith('/api/history/recent.bin')) {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(shotIndexFixture());
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  wsServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/ws') return socket.destroy();
+    wsServer.handleUpgrade(request, socket, head, ws => wsServer.emit('connection', ws, request));
+  });
+  wsServer.on('connection', socket => {
+    socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
+    setTimeout(() => {
+      if (socket.readyState === socket.OPEN) {
+        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.1, tt: 93, pr: 0.2, fl: 1.4 }));
+      }
+    }, 15);
+    socket.on('message', raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.tp === 'req:profiles:list') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:list', rid: message.rid, profiles: [
+          { id: 'profile-1', label: 'Default', utility: false },
+        ] }));
+      }
+      if (message.tp === 'req:profiles:load') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+          id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [],
+        } }));
+      }
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  port = server.address().port;
+  client = new GaggimateClient(validateDeviceUrl(`http://127.0.0.1:${port}`), 1000);
+});
+
+after(async () => {
+  wsServer.close();
+  server.close();
+  await once(server, 'close');
+});
+
+test('status merges partial WebSocket status frames', async () => {
+  const status = await client.getStatus();
+  assert.equal(status.tp, 'evt:status');
+  assert.equal(status.sys.s, 'ready');
+  assert.equal(status.ct, 93.1);
+  assert.equal(status.pr, 0.2);
+});
+
+test('profile tools use correlated, read-only WebSocket requests', async () => {
+  assert.deepEqual(await client.listProfiles(), [{ id: 'profile-1', label: 'Default', utility: false }]);
+  const profile = await client.getProfile('profile-1');
+  assert.equal(profile.label, 'Default');
+  assert.equal(profile.temperature, 93);
+});
+
+test('recent shots reads and decodes the binary shot-index format', async () => {
+  const result = await client.listRecentShots(3);
+  assert.equal(result.version, 2);
+  assert.equal(result.entries.length, 2);
+  assert.equal(result.entries[0].id, '3');
+  assert.equal(result.entries[0].profileName, 'Ethiopia Guji');
+  assert.equal(result.entries[0].volumeMl, 36.4);
+  assert.equal(result.entries[0].averageTemperatureC, 92.5);
+  assert.equal(result.entries[0].maximumPressureBar, 9.1);
+  assert.equal(result.entries[0].averageFlowMlPerSecond, 3.15);
+  assert.deepEqual(httpRequests.at(-1), { method: 'GET', url: '/api/history/recent.bin?limit=3' });
+});
+
+test('shot parser rejects malformed indexes and truncated data', () => {
+  assert.throws(() => parseRecentShotIndex(Buffer.from('invalid')), /truncated/);
+  const malformed = Buffer.alloc(32);
+  assert.throws(() => parseRecentShotIndex(malformed), /magic/);
+  const truncated = shotIndexFixture().subarray(0, 32);
+  assert.throws(() => parseRecentShotIndex(truncated), /size mismatch/);
+});
+
+test('device URL validation allows LAN IPs and rejects remote or unsafe URLs', () => {
+  assert.equal(validateDeviceUrl('http://192.168.1.20').hostname, '192.168.1.20');
+  assert.equal(validateDeviceUrl('http://[fd00::1]').hostname, '[fd00::1]');
+  assert.throws(() => validateDeviceUrl('http://8.8.8.8'), /private or link-local/);
+  assert.throws(() => validateDeviceUrl('https://192.168.1.20'), /plain HTTP/);
+  assert.throws(() => validateDeviceUrl('http://user:pass@192.168.1.20'), /credentials/);
+  assert.throws(() => validateDeviceUrl('http://192.168.1.20/api'), /origin only/);
+  assert.throws(() => validateDeviceUrl('http://example.local'), /private or link-local/);
+});
+
+test('timeout configuration is bounded', () => {
+  assert.equal(parseTimeout(undefined), 5000);
+  assert.equal(parseTimeout('1000'), 1000);
+  assert.throws(() => parseTimeout('999'), /between 1000 and 30000/);
+  assert.throws(() => parseTimeout('30001'), /between 1000 and 30000/);
+});
