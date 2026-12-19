@@ -2,6 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { parseRecentShotIndex } from './shot-index.js';
 
+export const MAX_RESPONSE_BYTES = 64 * 1024;
+const STATUS_COLLECT_WINDOW_MS = 250;
+
+function mergeStatusFrame(target, frame) {
+  for (const [key, value] of Object.entries(frame)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    target[key] = value;
+  }
+}
+
 export class GaggimateClient {
   constructor(baseUrl, timeoutMs = 5000) {
     this.baseUrl = baseUrl;
@@ -13,23 +23,37 @@ export class GaggimateClient {
       const status = {};
       let gotFrame = false;
       let settleTimer;
+      const cleanup = () => {
+        clearTimeout(failTimer);
+        clearTimeout(settleTimer);
+        socket.off('message', onMessage);
+        socket.off('error', onError);
+      };
       const failTimer = setTimeout(() => {
+        cleanup();
         if (gotFrame) resolve(status);
         else reject(new Error('Timed out waiting for GaggiMate status'));
       }, this.timeoutMs);
+      const onError = error => {
+        cleanup();
+        reject(error);
+      };
       const onMessage = raw => {
         let message;
         try { message = JSON.parse(raw.toString()); } catch { return; }
-        if (message.tp !== 'evt:status') return;
-        Object.assign(status, message);
+        if (!message || typeof message !== 'object' || message.tp !== 'evt:status') return;
+        mergeStatusFrame(status, message);
         gotFrame = true;
-        clearTimeout(failTimer);
-        clearTimeout(settleTimer);
-        // Firmware sends state and telemetry as partial frames; merge briefly to collect both.
-        settleTimer = setTimeout(() => resolve(status), 250);
+        // Firmware sends state and telemetry as partial frames; collect within a fixed window from the first frame.
+        if (!settleTimer) {
+          settleTimer = setTimeout(() => {
+            cleanup();
+            resolve(status);
+          }, Math.min(STATUS_COLLECT_WINDOW_MS, this.timeoutMs));
+        }
       };
       socket.on('message', onMessage);
-      socket.once('error', error => { clearTimeout(failTimer); clearTimeout(settleTimer); reject(error); });
+      socket.once('error', onError);
     }));
   }
 
@@ -48,24 +72,40 @@ export class GaggimateClient {
 
   async listRecentShots(limit = 8) {
     const response = await this.httpGet(`/api/history/recent.bin?limit=${encodeURIComponent(limit)}`);
-    return parseRecentShotIndex(response);
+    const parsed = parseRecentShotIndex(response);
+    return {
+      version: parsed.version,
+      entries: parsed.entries.slice(0, limit),
+    };
   }
 
   async request(type, payload = {}) {
     const rid = randomUUID();
     const expectedType = `res:${type.slice(4)}`;
     return this.withSocket(socket => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out waiting for ${expectedType}`)), this.timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.off('message', onMessage);
+        socket.off('error', onError);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error(`Timed out waiting for ${expectedType}`));
+      }, this.timeoutMs);
+      const onError = error => {
+        cleanup();
+        reject(error);
+      };
       const onMessage = raw => {
         let message;
         try { message = JSON.parse(raw.toString()); } catch { return; }
-        if (message.tp !== expectedType || message.rid !== rid) return;
-        clearTimeout(timer);
+        if (!message || typeof message !== 'object' || message.tp !== expectedType || message.rid !== rid) return;
+        cleanup();
         if (message.error) reject(new Error(`GaggiMate request failed: ${message.error}`));
         else resolve(message);
       };
       socket.on('message', onMessage);
-      socket.once('error', error => { clearTimeout(timer); reject(error); });
+      socket.once('error', onError);
       socket.send(JSON.stringify({ tp: type, rid, ...payload }));
     }));
   }
@@ -76,30 +116,47 @@ export class GaggimateClient {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(url, {
         handshakeTimeout: this.timeoutMs,
-        maxPayload: 64 * 1024,
+        maxPayload: MAX_RESPONSE_BYTES,
         perMessageDeflate: false,
       });
       let settled = false;
-      const finish = (callback, value) => {
+      let connected = false;
+      let timeout;
+      const finish = (callback, value, terminate = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
         socket.removeAllListeners('message');
-        socket.close();
+        if (terminate || socket.readyState === WebSocket.CONNECTING) {
+          socket.terminate();
+        } else if (socket.readyState === WebSocket.OPEN) {
+          socket.close();
+        }
         callback(value);
       };
-      const timeout = setTimeout(() => finish(reject, new Error('Timed out connecting to GaggiMate WebSocket')), this.timeoutMs);
+      timeout = setTimeout(() => {
+        const message = connected
+          ? 'Timed out waiting for GaggiMate WebSocket response'
+          : 'Timed out connecting to GaggiMate WebSocket';
+        finish(reject, new Error(message), true);
+      }, this.timeoutMs);
       socket.once('open', async () => {
+        connected = true;
+        clearTimeout(timeout);
+        timeout = setTimeout(
+          () => finish(reject, new Error('Timed out waiting for GaggiMate WebSocket response'), true),
+          this.timeoutMs + 250,
+        );
         try {
           const result = await operation(socket);
           finish(resolve, result);
         } catch (error) {
-          finish(reject, error);
+          finish(reject, error, true);
         }
       });
-      socket.once('error', error => finish(reject, new Error(`GaggiMate WebSocket error: ${error.message}`)));
+      socket.once('error', error => finish(reject, new Error(`GaggiMate WebSocket error: ${error.message}`), true));
       socket.once('close', code => {
-        if (!settled) finish(reject, new Error(`GaggiMate WebSocket closed before replying (code ${code})`));
+        if (!settled) finish(reject, new Error(`GaggiMate WebSocket closed before replying (code ${code})`), true);
       });
     });
   }
@@ -112,9 +169,53 @@ export class GaggimateClient {
       signal: AbortSignal.timeout(this.timeoutMs),
       headers: { accept: 'application/octet-stream' },
     });
-    if (!response.ok) throw new Error(`GaggiMate HTTP request failed with status ${response.status}`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > 64 * 1024) throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
-    return bytes;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`GaggiMate HTTP request failed with status ${response.status}`);
+    }
+
+    const contentLengthHeader = response.headers.get('content-length');
+    if (contentLengthHeader !== null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+      }
+    }
+
+    if (!response.body) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength > MAX_RESPONSE_BYTES) {
+        throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+      }
+      return bytes;
+    }
+
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_RESPONSE_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const result = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return result;
   }
 }

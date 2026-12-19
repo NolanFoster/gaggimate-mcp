@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import { after, before, test } from 'node:test';
 import { WebSocketServer } from 'ws';
-import { GaggimateClient } from '../src/client.js';
+import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
 
@@ -11,6 +11,9 @@ let server;
 let wsServer;
 let client;
 let port;
+let wsMode = 'normal';
+let oversizedChunksSent = 0;
+let oversizedStreamClosedEarly = false;
 const httpRequests = [];
 
 function putCString(buffer, offset, length, value) {
@@ -57,14 +60,67 @@ before(async () => {
       response.end(shotIndexFixture());
       return;
     }
+    if (request.url === '/oversized-content-length') {
+      response.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': String(MAX_RESPONSE_BYTES + 1024),
+      });
+      response.end(Buffer.alloc(MAX_RESPONSE_BYTES + 1024));
+      return;
+    }
+    if (request.url === '/oversized-stream') {
+      oversizedChunksSent = 0;
+      oversizedStreamClosedEarly = false;
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(16 * 1024);
+      const timer = setInterval(() => {
+        if (response.destroyed || response.writableEnded) {
+          clearInterval(timer);
+          return;
+        }
+        oversizedChunksSent += 1;
+        response.write(chunk);
+        if (oversizedChunksSent >= 64) {
+          clearInterval(timer);
+          response.end();
+        }
+      }, 5);
+      response.on('close', () => {
+        clearInterval(timer);
+        if (oversizedChunksSent < 64) oversizedStreamClosedEarly = true;
+      });
+      return;
+    }
+    if (request.url === '/redirect') {
+      response.writeHead(302, { location: '/api/history/recent.bin' });
+      response.end();
+      return;
+    }
     response.writeHead(404).end();
   });
-  wsServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  wsServer = new WebSocketServer({ noServer: true, maxPayload: MAX_RESPONSE_BYTES });
   server.on('upgrade', (request, socket, head) => {
     if (request.url !== '/ws') return socket.destroy();
     wsServer.handleUpgrade(request, socket, head, ws => wsServer.emit('connection', ws, request));
   });
   wsServer.on('connection', socket => {
+    if (wsMode === 'silent') return;
+
+    if (wsMode === 'fast-telemetry') {
+      socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
+      let tick = 0;
+      const interval = setInterval(() => {
+        if (socket.readyState !== socket.OPEN) {
+          clearInterval(interval);
+          return;
+        }
+        tick += 1;
+        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93 + tick * 0.1, tt: 93, pr: 9.0, fl: 2.1 }));
+      }, 50);
+      socket.once('close', () => clearInterval(interval));
+      return;
+    }
+
     socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
     setTimeout(() => {
       if (socket.readyState === socket.OPEN) {
@@ -79,6 +135,10 @@ before(async () => {
         ] }));
       }
       if (message.tp === 'req:profiles:load') {
+        if (message.id === 'missing') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, error: 'Profile not found' }));
+          return;
+        }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
           id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [],
         } }));
@@ -98,6 +158,7 @@ after(async () => {
 });
 
 test('status merges partial WebSocket status frames', async () => {
+  wsMode = 'normal';
   const status = await client.getStatus();
   assert.equal(status.tp, 'evt:status');
   assert.equal(status.sys.s, 'ready');
@@ -105,11 +166,37 @@ test('status merges partial WebSocket status frames', async () => {
   assert.equal(status.pr, 0.2);
 });
 
-test('profile tools use correlated, read-only WebSocket requests', async () => {
+test('status resolves within fixed collection window even when frames arrive faster than 250ms', async () => {
+  wsMode = 'fast-telemetry';
+  try {
+    const start = Date.now();
+    const status = await client.getStatus();
+    const elapsedMs = Date.now() - start;
+    assert.equal(status.tp, 'evt:status');
+    assert.equal(status.sys.s, 'ready');
+    assert.equal(status.pr, 9.0);
+    assert.ok(elapsedMs < 700, `Expected fixed collection window, took ${elapsedMs}ms`);
+  } finally {
+    wsMode = 'normal';
+  }
+});
+
+test('status times out with a clear error when no status frame arrives', async () => {
+  wsMode = 'silent';
+  const shortClient = new GaggimateClient(validateDeviceUrl(`http://127.0.0.1:${port}`), 200);
+  try {
+    await assert.rejects(() => shortClient.getStatus(), /Timed out waiting for GaggiMate status/);
+  } finally {
+    wsMode = 'normal';
+  }
+});
+
+test('profile tools use correlated, read-only WebSocket requests and surface firmware errors', async () => {
   assert.deepEqual(await client.listProfiles(), [{ id: 'profile-1', label: 'Default', utility: false }]);
   const profile = await client.getProfile('profile-1');
   assert.equal(profile.label, 'Default');
   assert.equal(profile.temperature, 93);
+  await assert.rejects(() => client.getProfile('missing'), /Profile not found/);
 });
 
 test('recent shots reads and decodes the binary shot-index format', async () => {
@@ -123,6 +210,19 @@ test('recent shots reads and decodes the binary shot-index format', async () => 
   assert.equal(result.entries[0].maximumPressureBar, 9.1);
   assert.equal(result.entries[0].averageFlowMlPerSecond, 3.15);
   assert.deepEqual(httpRequests.at(-1), { method: 'GET', url: '/api/history/recent.bin?limit=3' });
+});
+
+test('httpGet enforces the 64 KiB body limit via content-length and while streaming', async () => {
+  await assert.rejects(() => client.httpGet('/oversized-content-length'), /64 KiB safety limit/);
+  await assert.rejects(() => client.httpGet('/oversized-stream'), /64 KiB safety limit/);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(oversizedStreamClosedEarly, true);
+  assert.ok(oversizedChunksSent < 64, `Expected early stream abort, sent ${oversizedChunksSent} chunks`);
+});
+
+test('httpGet rejects redirects and non-OK responses', async () => {
+  await assert.rejects(() => client.httpGet('/redirect'));
+  await assert.rejects(() => client.httpGet('/missing'), /status 404/);
 });
 
 test('shot parser rejects malformed indexes and truncated data', () => {
