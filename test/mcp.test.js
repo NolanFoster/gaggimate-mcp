@@ -78,11 +78,60 @@ function send(child, message) {
   child.stdin.write(`${JSON.stringify(message)}\n`);
 }
 
+function shotLogFixture() {
+  const headerSize = 512;
+  const sampleSize = 28;
+  const sampleCount = 4;
+  const buf = Buffer.alloc(headerSize + sampleCount * sampleSize);
+  buf.writeUInt32LE(0x544f4853, 0);
+  buf.writeUInt8(8, 4);
+  buf.writeUInt8(sampleSize, 5);
+  buf.writeUInt16LE(headerSize, 6);
+  buf.writeUInt16LE(250, 8);
+  buf.writeUInt32LE(0x1fff, 12);
+  buf.writeUInt32LE(sampleCount, 16);
+  buf.writeUInt32LE(28_000, 20);
+  buf.writeUInt32LE(1_700_000_020, 24);
+  buf.write('profile-1', 28, 32, 'utf8');
+  buf.write('Turbo Bloom', 60, 48, 'utf8');
+  buf.writeUInt16LE(380, 108);
+  buf.writeUInt16LE(0, 110);
+  buf.writeUInt8(0, 112);
+  buf.writeUInt8(9, 113);
+  buf.write('Brew', 114, 25, 'utf8');
+  buf.writeUInt8(1, 110 + 12 * 29);
+  buf.writeUInt8(9, 110 + 12 * 29 + 1);
+  for (let i = 0; i < sampleCount; i += 1) {
+    let off = headerSize + i * sampleSize;
+    buf.writeUInt32LE(i * 9_000, off); off += 4;
+    buf.writeUInt16LE(930, off); off += 2;
+    buf.writeUInt16LE(930, off); off += 2;
+    buf.writeUInt16LE(90, off); off += 2;
+    buf.writeUInt16LE(90, off); off += 2;
+    buf.writeInt16LE(250, off); off += 2;
+    buf.writeInt16LE(250, off); off += 2;
+    buf.writeInt16LE(200, off); off += 2;
+    buf.writeInt16LE(i >= 1 ? 180 : 0, off); off += 2;
+    buf.writeUInt16LE(i >= 1 ? 125 * i : 0, off); off += 2;
+    buf.writeUInt16LE(i >= 1 ? 125 * i : 0, off); off += 2;
+    buf.writeUInt16LE(300, off); off += 2;
+    buf.writeUInt16LE(0x0104, off);
+  }
+  return buf;
+}
+
+const mockNotes = new Map();
+
 before(async () => {
   server = http.createServer((request, response) => {
-    if (request.url?.startsWith('/api/history/recent.bin')) {
+    if (request.url?.startsWith('/api/history/recent.bin') || request.url === '/api/history/index.bin') {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
       response.end(shotIndexFixture());
+      return;
+    }
+    if (request.url === '/api/history/000011.slog') {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(shotLogFixture());
       return;
     }
     response.writeHead(404).end();
@@ -151,6 +200,17 @@ before(async () => {
       if (message.tp === 'req:profiles:delete') {
         socket.send(JSON.stringify({ tp: 'res:profiles:delete', rid: message.rid }));
       }
+      if (message.tp === 'req:history:notes:get') {
+        socket.send(JSON.stringify({
+          tp: 'res:history:notes:get',
+          rid: message.rid,
+          notes: mockNotes.get(String(message.id)) ?? null,
+        }));
+      }
+      if (message.tp === 'req:history:notes:save') {
+        mockNotes.set(String(message.id), message.notes);
+        socket.send(JSON.stringify({ tp: 'res:history:notes:save', rid: message.rid, msg: 'Ok' }));
+      }
     });
   });
   server.listen(0, '127.0.0.1');
@@ -194,20 +254,25 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   const toolsList = await toolsListPromise;
   assert.equal(toolsList.error, undefined, stderr);
   const expectedTools = [
+    'analyze_shot',
     'delete_profile',
     'get_machine_status',
     'get_profile',
     'list_profiles',
     'list_recent_shots',
+    'log_shot_notes',
     'manage_profile',
+    'search_shots',
     'upsert_profile',
   ];
   assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), expectedTools);
   const byName = Object.fromEntries(toolsList.result.tools.map(t => [t.name, t]));
-  for (const name of ['get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots']) {
+  for (const name of ['analyze_shot', 'get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots', 'search_shots']) {
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }
+  assert.equal(byName.log_shot_notes.annotations?.readOnlyHint, false);
+  assert.equal(byName.log_shot_notes.annotations?.idempotentHint, true);
   assert.equal(byName.upsert_profile.annotations?.readOnlyHint, false);
   assert.equal(byName.upsert_profile.annotations?.destructiveHint, false);
   assert.equal(byName.manage_profile.annotations?.readOnlyHint, false);
@@ -353,6 +418,46 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   });
   const badManageCall = await badManagePromise;
   assert.ok(badManageCall.error || badManageCall.result?.isError);
+
+  const searchPromise = waitForJsonRpc(child, 13);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 13,
+    method: 'tools/call',
+    params: { name: 'search_shots', arguments: { profileName: 'turbo' } },
+  });
+  const searchCall = await searchPromise;
+  assert.equal(searchCall.error, undefined, stderr);
+  assert.match(searchCall.result.content[0].text, /Turbo Bloom/);
+  assert.equal(searchCall.result.structuredContent.totalMatched, 1);
+
+  const notesPromise = waitForJsonRpc(child, 14);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 14,
+    method: 'tools/call',
+    params: {
+      name: 'log_shot_notes',
+      arguments: { doseIn: '18.0', doseOut: '38.0', rating: 5, balanceTaste: 'balanced', notes: 'Sweet syrupy shot' },
+    },
+  });
+  const notesCall = await notesPromise;
+  assert.equal(notesCall.error, undefined, stderr);
+  assert.match(notesCall.result.content[0].text, /shot #11/);
+  assert.equal(notesCall.result.structuredContent.notes.ratio, '2.11');
+
+  const analyzePromise = waitForJsonRpc(child, 15);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 15,
+    method: 'tools/call',
+    params: { name: 'analyze_shot', arguments: { includeCurve: true } },
+  });
+  const analyzeCall = await analyzePromise;
+  assert.equal(analyzeCall.error, undefined, stderr);
+  assert.match(analyzeCall.result.content[0].text, /Shot #11 — Turbo Bloom/);
+  assert.match(analyzeCall.result.content[0].text, /Sweet syrupy shot/);
+  assert.equal(analyzeCall.result.structuredContent.curve.length, 4);
 
   const exited = once(child, 'exit');
   child.stdin.end();

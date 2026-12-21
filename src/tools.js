@@ -4,6 +4,9 @@ import {
   formatProfile,
   formatProfilesList,
   formatRecentShots,
+  formatShotAnalysis,
+  formatShotNotesSaved,
+  formatShotSearch,
   formatUpsertResult,
   toolResult,
 } from './formatters.js';
@@ -13,6 +16,8 @@ import {
   profileInputSchema,
   upsertProfileInputSchema,
 } from './profile-schema.js';
+import { analyzeShotData } from './shot-log.js';
+import { shotIdSchema, shotNotesFieldsSchema } from './shot-notes-schema.js';
 
 const readOnlyAnnotations = {
   readOnlyHint: true,
@@ -107,5 +112,86 @@ export function registerTools(server, withClient) {
   }, async ({ id }) => {
     const result = await withClient(client => client.deleteProfile(id));
     return toolResult({ text: `Deleted profile \`${result.deleted}\`.`, data: result });
+  });
+
+  server.registerTool('analyze_shot', {
+    description: 'Analyze an espresso shot (defaults to the most recent shot if id is omitted): metrics, per-phase breakdown, plain-English observations, tasting notes, and an optional compact pressure/flow/temp/weight curve.',
+    inputSchema: {
+      id: shotIdSchema.optional().describe('Shot ID (omit to analyze the latest shot).'),
+      includeCurve: z.boolean().default(false).describe('Include downsampled time-series curve points for detailed inspection.'),
+      maxCurvePoints: z.number().int().min(10).max(200).default(40),
+    },
+    annotations: readOnlyAnnotations,
+  }, async ({ id, includeCurve, maxCurvePoints }) => {
+    const analysis = await withClient(async client => {
+      const targetId = id ?? (await client.getLatestShotId());
+      const [parsed, notes] = await Promise.all([
+        client.getShotLog(targetId),
+        client.getShotNotes(targetId).catch(() => null),
+      ]);
+      return analyzeShotData(parsed, { notes, includeCurve, maxCurvePoints });
+    });
+    return toolResult(formatShotAnalysis(analysis));
+  });
+
+  server.registerTool('log_shot_notes', {
+    description: 'Log or update tasting notes, bean info, dose/yield, grind setting, taste balance, and rating for a shot (defaults to the most recent shot if id is omitted). Auto-computes brew ratio when doseIn and doseOut are provided.',
+    inputSchema: {
+      id: shotIdSchema.optional().describe('Shot ID (omit to update the latest shot).'),
+      merge: z.boolean().default(true).describe('Merge with existing notes (true) or replace all fields (false).'),
+      ...shotNotesFieldsSchema.shape,
+    },
+    annotations: writeIdempotentAnnotations,
+  }, async ({ id, merge, ...updates }) => {
+    const result = await withClient(async client => {
+      const targetId = id ?? (await client.getLatestShotId());
+      return client.saveShotNotes(targetId, updates, { merge });
+    });
+    return toolResult(formatShotNotesSaved(result));
+  });
+
+  server.registerTool('search_shots', {
+    description: 'Search full shot history with filters (profile, minimum rating, date range, completion) and return comparison averages plus a summary table.',
+    inputSchema: {
+      profileId: profileIdSchema.optional(),
+      profileName: z.string().min(1).max(64).optional().describe('Case-insensitive substring match against profile name.'),
+      minRating: z.number().int().min(1).max(5).optional(),
+      sinceTimestamp: z.number().int().min(0).optional().describe('Unix epoch seconds (inclusive).'),
+      untilTimestamp: z.number().int().min(0).optional().describe('Unix epoch seconds (inclusive).'),
+      completedOnly: z.boolean().optional(),
+      limit: z.number().int().min(1).max(100).default(20),
+    },
+    annotations: readOnlyAnnotations,
+  }, async ({ profileId, profileName, minRating, sinceTimestamp, untilTimestamp, completedOnly, limit }) => {
+    const result = await withClient(async client => {
+      const index = await client.listAllShots();
+      const needle = profileName?.toLowerCase();
+      const matched = index.entries.filter(entry => {
+        if (profileId && entry.profileId !== profileId) return false;
+        if (needle && !String(entry.profileName || '').toLowerCase().includes(needle)) return false;
+        if (minRating !== undefined && (entry.rating === null || entry.rating < minRating)) return false;
+        if (sinceTimestamp !== undefined && entry.timestamp < sinceTimestamp) return false;
+        if (untilTimestamp !== undefined && entry.timestamp > untilTimestamp) return false;
+        if (completedOnly && !entry.completed) return false;
+        return true;
+      });
+      const avgOf = selector => {
+        const vals = matched.map(selector).filter(v => typeof v === 'number' && Number.isFinite(v));
+        if (vals.length === 0) return null;
+        return Number((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(2));
+      };
+      return {
+        version: index.version,
+        totalMatched: matched.length,
+        aggregates: {
+          avgDurationMs: avgOf(e => e.durationMs),
+          avgVolumeMl: avgOf(e => e.volumeMl),
+          avgPeakPressureBar: avgOf(e => e.maximumPressureBar),
+          avgTemperatureC: avgOf(e => e.averageTemperatureC),
+        },
+        entries: matched.slice(0, limit),
+      };
+    });
+    return toolResult(formatShotSearch(result));
   });
 }
