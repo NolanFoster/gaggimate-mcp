@@ -6,6 +6,8 @@ import { WebSocketServer } from 'ws';
 import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
+import { profileInputSchema } from '../src/profile-schema.js';
+import { formatMachineStatus, formatProfile } from '../src/formatters.js';
 
 let server;
 let wsServer;
@@ -132,6 +134,7 @@ before(async () => {
       if (message.tp === 'req:profiles:list') {
         socket.send(JSON.stringify({ tp: 'res:profiles:list', rid: message.rid, profiles: [
           { id: 'profile-1', label: 'Default', utility: false },
+          { id: 'descale', label: '[Utility] Descale', utility: true },
         ] }));
       }
       if (message.tp === 'req:profiles:load') {
@@ -139,9 +142,76 @@ before(async () => {
           socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, error: 'Profile not found' }));
           return;
         }
+        if (message.id === 'descale') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+            id: 'descale', label: '[Utility] Descale', type: 'standard', temperature: 90, utility: true, phases: [],
+          } }));
+          return;
+        }
+        if (message.id === 'long-label') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+            id: 'long-label',
+            label: 'A'.repeat(64),
+            type: 'standard',
+            description: 'Max-length label',
+            temperature: 93,
+            dose: 0,
+            utility: false,
+            favorite: false,
+            selected: false,
+            phases: [{
+              name: 'Extract',
+              phase: 'brew',
+              valve: 1,
+              duration: 30,
+              pump: { target: 'pressure', pressure: 9, flow: 0 },
+            }],
+          } }));
+          return;
+        }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
-          id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [],
+          id: message.id,
+          label: 'Default',
+          type: 'standard',
+          description: 'Base profile',
+          temperature: 93,
+          dose: 0,
+          utility: false,
+          favorite: true,
+          selected: true,
+          phases: [{
+            name: 'Extract',
+            phase: 'brew',
+            valve: 1,
+            duration: 30,
+            temperature: 0,
+            transition: { type: 'ease-out', target: 'volumetric', duration: 5, adaptive: true },
+            pump: { target: 'pressure', pressure: 9, flow: 0 },
+          }],
         } }));
+      }
+      if (message.tp === 'req:profiles:save') {
+        const saved = { ...message.profile, id: message.profile.id || 'generated-1' };
+        socket.send(JSON.stringify({ tp: 'res:profiles:save', rid: message.rid, profile: saved }));
+      }
+      if (message.tp === 'req:profiles:select') {
+        if (message.id === 'missing') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid, error: 'Profile not found' }));
+          return;
+        }
+        socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:favorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:favorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:unfavorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:unfavorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:reorder') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:reorder', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:delete') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:delete', rid: message.rid }));
       }
     });
   });
@@ -192,11 +262,117 @@ test('status times out with a clear error when no status frame arrives', async (
 });
 
 test('profile tools use correlated, read-only WebSocket requests and surface firmware errors', async () => {
-  assert.deepEqual(await client.listProfiles(), [{ id: 'profile-1', label: 'Default', utility: false }]);
+  assert.deepEqual(await client.listProfiles(), [
+    { id: 'profile-1', label: 'Default', utility: false },
+    { id: 'descale', label: '[Utility] Descale', utility: true },
+  ]);
   const profile = await client.getProfile('profile-1');
   assert.equal(profile.label, 'Default');
   assert.equal(profile.temperature, 93);
   await assert.rejects(() => client.getProfile('missing'), /Profile not found/);
+});
+
+test('profile write/delete methods handle create, update, organize, and protect utility profiles', async () => {
+  const newProfile = {
+    label: 'Test Lever',
+    type: 'pro',
+    description: 'Smooth decline',
+    temperature: 93,
+    dose: 18,
+    phases: [
+      {
+        name: 'Preinfusion',
+        phase: 'preinfusion',
+        valve: 1,
+        duration: 8,
+        pump: { target: 'pressure', pressure: 3, flow: 0 },
+        targets: [{ type: 'volumetric', operator: 'gte', value: 2 }],
+      },
+      {
+        name: 'Extract',
+        phase: 'brew',
+        valve: 1,
+        duration: 30,
+        transition: { type: 'ease-out', duration: 6, adaptive: true },
+        pump: { target: 'pressure', pressure: 8, flow: 0 },
+        targets: [{ type: 'ratio', operator: 'gte', value: 2 }],
+      },
+    ],
+  };
+
+  const created = await client.saveProfile(newProfile);
+  assert.equal(created.id, 'generated-1');
+  assert.equal(created.label, 'Test Lever');
+
+  const updated = await client.saveProfile({ ...newProfile, id: 'profile-1', label: 'Updated Lever' });
+  assert.equal(updated.id, 'profile-1');
+  assert.equal(updated.label, 'Updated Lever');
+
+  await assert.rejects(() => client.saveProfile({ ...newProfile, utility: true }), /Refusing to create or modify utility profile/);
+  await assert.rejects(() => client.saveProfile({ ...newProfile, id: 'descale' }), /Refusing to modify utility profile/);
+
+  assert.deepEqual(await client.selectProfile('profile-1'), { ok: true, id: 'profile-1' });
+  await assert.rejects(() => client.selectProfile('missing'), /Profile not found/);
+  assert.deepEqual(await client.favoriteProfile('profile-1'), { ok: true, id: 'profile-1' });
+  assert.deepEqual(await client.unfavoriteProfile('profile-1'), { ok: true, id: 'profile-1' });
+  assert.deepEqual(await client.reorderProfiles(['profile-1', 'descale']), { ok: true, order: ['profile-1', 'descale'] });
+
+  assert.deepEqual(await client.deleteProfile('profile-1'), { ok: true, deleted: 'profile-1' });
+  await assert.rejects(() => client.deleteProfile('descale'), /Refusing to delete utility profile/);
+
+  const patched = await client.upsertProfile(
+    { id: 'profile-1', changes: { temperature: 94.5 }, select: true, favorite: true },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(patched.action, 'updated');
+  assert.equal(patched.profile.temperature, 94.5);
+  assert.equal(patched.profile.phases.length, 1);
+  assert.equal(patched.profile.phases[0].transition.target, 'volumetric');
+  assert.equal(patched.selected, true);
+  assert.equal(patched.favorited, true);
+  assert.equal('favorite' in patched.profile, false);
+  assert.equal('selected' in patched.profile, false);
+  assert.equal('dose' in patched.profile, false);
+
+  const cloned = await client.upsertProfile(
+    { cloneFromId: 'profile-1', changes: { temperature: 91 } },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(cloned.action, 'cloned');
+  assert.equal(cloned.profile.id, 'generated-1');
+  assert.equal(cloned.profile.label, 'Default (Copy)');
+  assert.equal(cloned.profile.temperature, 91);
+  assert.equal(cloned.profile.phases[0].transition.target, 'volumetric');
+
+  const roundTrip = await client.upsertProfile(
+    {
+      profile: {
+        ...newProfile,
+        id: 'profile-1',
+        dose: 0,
+        favorite: true,
+        selected: false,
+      },
+    },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(roundTrip.action, 'updated');
+  assert.equal('favorite' in roundTrip.profile, false);
+  assert.equal('selected' in roundTrip.profile, false);
+  assert.equal('dose' in roundTrip.profile, false);
+
+  const longClone = await client.upsertProfile(
+    { cloneFromId: 'long-label' },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(longClone.action, 'cloned');
+  assert.equal(longClone.profile.label.length, 64);
+  assert.ok(longClone.profile.label.endsWith(' (Copy)'));
+
+  await assert.rejects(
+    () => client.upsertProfile({ cloneFromId: 'descale' }, candidate => candidate),
+    /Refusing to clone utility profile/,
+  );
 });
 
 test('recent shots reads and decodes the binary shot-index format', async () => {
@@ -248,4 +424,67 @@ test('timeout configuration is bounded', () => {
   assert.equal(parseTimeout('1000'), 1000);
   assert.throws(() => parseTimeout('999'), /between 1000 and 30000/);
   assert.throws(() => parseTimeout('30001'), /between 1000 and 30000/);
+});
+
+test('formatMachineStatus preserves live volumetric weight and process progress', () => {
+  const formatted = formatMachineStatus({
+    tp: 'evt:status',
+    sys: { s: 'ready', m: '', c: 0 },
+    m: 1,
+    p: 'Adaptive v2',
+    puid: 'adapt',
+    ct: 93.1,
+    tt: 93,
+    pr: 8.5,
+    pt: 8.5,
+    fl: 2.1,
+    cw: 24.3,
+    wl: 75,
+    warn: [{ k: 'switch', l: 2, a: true }],
+    process: { a: 1, s: 'brew', l: 'Extraction', e: 18500, tt: 'volumetric', pt: 36, pp: 24.1 },
+  });
+  assert.equal(formatted.data.weightGrams, 24.3);
+  assert.equal(formatted.data.process.targetType, 'volumetric');
+  assert.equal(formatted.data.process.phaseTarget, 36);
+  assert.equal(formatted.data.process.phaseProgress, 24.1);
+  assert.equal(formatted.data.activeWarnings[0].label, 'Steam switch active');
+  assert.match(formatted.text, /Scale weight: 24\.3 g/);
+  assert.match(formatted.text, /yield 24\.1 \/ 36 g/);
+  assert.match(formatted.text, /Steam switch active/);
+});
+
+test('formatProfile describes non-instant ramps with zero transition duration', () => {
+  const timeRamp = formatProfile({
+    id: 'p1',
+    label: 'Time Ramp',
+    type: 'pro',
+    description: '',
+    temperature: 93,
+    phases: [{
+      name: 'Ramp',
+      phase: 'brew',
+      valve: 1,
+      duration: 20,
+      transition: { type: 'linear', target: 'time', duration: 0, adaptive: false },
+      pump: { target: 'pressure', pressure: 9, flow: 0 },
+    }],
+  });
+  assert.match(timeRamp.text, /ramp linear full phase \(20s\)/);
+
+  const volRamp = formatProfile({
+    id: 'p2',
+    label: 'Vol Ramp',
+    type: 'pro',
+    description: '',
+    temperature: 93,
+    phases: [{
+      name: 'Ramp',
+      phase: 'brew',
+      valve: 1,
+      duration: 20,
+      transition: { type: 'ease-out', target: 'volumetric', duration: 0, adaptive: true },
+      pump: { target: 'pressure', pressure: 9, flow: 0 },
+    }],
+  });
+  assert.match(volRamp.text, /ramp ease-out auto span from volumetric target \(volumetric, adaptive\)/);
 });

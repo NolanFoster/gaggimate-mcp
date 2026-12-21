@@ -1,6 +1,6 @@
 # GaggiMate MCP Server
 
-A small, **read-only** Model Context Protocol (MCP) server for querying a GaggiMate espresso machine on your local network. It uses the device's documented `/ws` WebSocket interface and `/api/history/recent.bin` endpoint.
+A small Model Context Protocol (MCP) server for querying and managing brew profiles on a GaggiMate espresso machine on your local network. It uses the device's documented `/ws` WebSocket interface and `/api/history/recent.bin` endpoint.
 
 > This is an independent integration. It does not modify firmware and has not been tested against a physical machine. Device behavior is covered by mocked integration tests.
 
@@ -9,7 +9,7 @@ A small, **read-only** Model Context Protocol (MCP) server for querying a GaggiM
 - The server communicates only with the configured device address, and only over HTTP/WebSocket.
 - The configured address must be a private/link-local IP address or `localhost`; public Internet addresses, URL credentials, path prefixes, HTTPS, redirects, and other hosts are rejected.
 - The default MCP entrypoint uses **stdio** and does not open a listening port. An optional Streamable HTTP server (`src/http.js` / Docker image) opens a listening port; leave `MCP_AUTH_TOKEN` unset only on a trusted LAN, and always set a strong `MCP_AUTH_TOKEN` before exposing it through a tunnel or reverse proxy.
-- All exposed tools are read-only. No brew, flush, heater, settings, profile write/delete, OTA, or history mutation commands are exposed.
+- Tools declare MCP `readOnlyHint` and `destructiveHint` annotations. No physical actuator, brew, flush, heater, steam, grind, settings, OTA flashing, autotune, or bulk history deletion commands are exposed. Utility profiles (such as descale and backflush) cannot be modified or deleted.
 - The server deliberately does not call `GET /api/settings`: that firmware endpoint returns saved Wi-Fi and Home Assistant credentials among other settings.
 - GaggiMate's local API has no authentication in the protocol inspected. Keep the machine on a trusted LAN and secure the MCP host; do not expose its network to untrusted clients.
 
@@ -94,10 +94,18 @@ MCP client configuration:
 
 ## Tools
 
-- `get_machine_status`: merges partial `evt:status` WebSocket frames into a current status snapshot.
-- `list_profiles`: retrieves profile IDs, labels, and utility flags using `req:profiles:list` with `minimal: true`.
-- `get_profile`: retrieves one profile through `req:profiles:load`.
-- `list_recent_shots`: parses the device's binary `recent.bin` shot index and returns metadata only (up to 50 entries). It does not read raw shot log files or tasting notes.
+All tools return concise, LLM-friendly Markdown in `content[0].text` alongside semantic `structuredContent` for programmatic clients.
+
+Read-only:
+- `get_machine_status`: decoded machine state, active profile, live telemetry (with units), water level, scale info, and active warnings.
+- `list_profiles`: brew and utility profiles grouped for quick selection.
+- `get_profile`: plain-English phase-by-phase recipe view for one profile.
+- `list_recent_shots`: scannable Markdown table of recent shot summaries (up to 50 entries).
+
+Profile management (validated strictly against the GaggiMate profile schema; utility profiles are protected):
+- `upsert_profile`: create a new profile, patch an existing profile (`id` + `changes`), or clone and tweak a base profile (`cloneFromId` + `changes`), with optional `select` and `favorite` flags in one call.
+- `manage_profile`: `select`, `favorite`, `unfavorite`, or `reorder` profiles.
+- `delete_profile` (`destructiveHint: true`): deletes a non-utility profile.
 
 ## Configuration
 

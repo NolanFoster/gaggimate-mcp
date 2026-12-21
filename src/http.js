@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { z } from 'zod';
 import { createTargetResolver } from './resolver.js';
 import { GaggimateClient } from './client.js';
 import { parseTimeout } from './security.js';
+import { registerTools } from './tools.js';
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
 const DEFAULT_MCP_PATHS = '/mcp,/mcp/gaggimate';
@@ -68,41 +68,9 @@ async function withClient(fn) {
   }
 }
 
-const asText = value => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
-const readOnlyAnnotations = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-};
-
 function createMcpServer() {
   const server = new McpServer({ name: 'gaggimate-mcp', version: '0.1.0' });
-
-  server.registerTool('get_machine_status', {
-    description: 'Read current GaggiMate status and live telemetry. This tool is read-only.',
-    inputSchema: {},
-    annotations: readOnlyAnnotations,
-  }, async () => asText(await withClient(client => client.getStatus())));
-
-  server.registerTool('list_profiles', {
-    description: 'List GaggiMate brew profiles by ID, label, and utility flag. Read-only.',
-    inputSchema: {},
-    annotations: readOnlyAnnotations,
-  }, async () => asText(await withClient(client => client.listProfiles())));
-
-  server.registerTool('get_profile', {
-    description: 'Read one GaggiMate profile by its ID. Read-only.',
-    inputSchema: { id: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/) },
-    annotations: readOnlyAnnotations,
-  }, async ({ id }) => asText(await withClient(client => client.getProfile(id))));
-
-  server.registerTool('list_recent_shots', {
-    description: 'Read recent shot summaries from the GaggiMate history index. Read-only; does not fetch raw shot logs or notes.',
-    inputSchema: { limit: z.number().int().min(1).max(50).default(8) },
-    annotations: readOnlyAnnotations,
-  }, async ({ limit }) => asText(await withClient(client => client.listRecentShots(limit))));
-
+  registerTools(server, withClient);
   return server;
 }
 

@@ -9,7 +9,7 @@
     "start": "node src/index.js",
     "start:http": "node src/http.js",
     "test": "node --test",
-    "check": "node --check src/index.js && node --check src/http.js && node --check src/resolver.js && node --check src/client.js && node --check src/security.js && node --check src/shot-index.js"
+    "check": "node --check src/index.js && node --check src/http.js && node --check src/resolver.js && node --check src/client.js && node --check src/security.js && node --check src/shot-index.js && node --check src/profile-schema.js && node --check src/formatters.js && node --check src/tools.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.1",
