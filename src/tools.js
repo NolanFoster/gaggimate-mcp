@@ -202,11 +202,12 @@ export function registerTools(server, withClient, { cache = createNoopCache() } 
       });
       await cache.setShotLog(targetId, parsed);
       await cache.setShotNotes(targetId, notes);
+      if (!id) await cache.setLatestShotId(targetId);
       return toolResult(formatShotAnalysis(analyzeShotData(parsed, { notes, includeCurve, maxCurvePoints })));
     } catch (err) {
       const fallbackId = id
         ? normalizeShotId(id)
-        : (cache.getRecentShots()?.data?.entries?.[0]?.id ?? cache.getAllShots()?.data?.entries?.[0]?.id);
+        : (cache.getLatestShotId() ?? cache.getRecentShots()?.data?.entries?.[0]?.id ?? cache.getAllShots()?.data?.entries?.[0]?.id);
       const cachedLog = fallbackId ? cache.getShotLog(fallbackId) : null;
       if (cachedLog) {
         const cachedNotes = cache.getShotNotes(fallbackId)?.data ?? null;
@@ -233,6 +234,7 @@ export function registerTools(server, withClient, { cache = createNoopCache() } 
       return client.saveShotNotes(targetId, updates, { merge });
     });
     await cache.setShotNotes(result.id, result.notes);
+    if (!id) await cache.setLatestShotId(result.id);
     return toolResult(formatShotNotesSaved(result));
   });
 

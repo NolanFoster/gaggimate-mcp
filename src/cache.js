@@ -20,6 +20,8 @@ export function parseCacheSyncInterval(value) {
 function emptySnapshot() {
   return {
     version: 1,
+    lruCounter: 0,
+    latestShotId: null,
     profilesList: null,
     profilesById: {},
     recentShots: null,
@@ -30,24 +32,24 @@ function emptySnapshot() {
   };
 }
 
-function setBounded(record, key, entry, maxEntries) {
-  if (Object.prototype.hasOwnProperty.call(record, key)) {
-    delete record[key];
-  }
-  record[key] = entry;
+function setBounded(state, record, key, data, cachedAt, maxEntries) {
+  state.lruCounter = (state.lruCounter ?? 0) + 1;
+  record[key] = { data, cachedAt, seq: state.lruCounter };
   const keys = Object.keys(record);
-  while (keys.length > maxEntries) {
-    const oldest = keys.shift();
-    delete record[oldest];
+  if (keys.length > maxEntries) {
+    keys.sort((a, b) => (record[a]?.seq ?? 0) - (record[b]?.seq ?? 0));
+    while (keys.length > maxEntries) {
+      const oldest = keys.shift();
+      delete record[oldest];
+    }
   }
 }
 
-function getBounded(record, key) {
+function getBounded(state, record, key) {
   if (!Object.prototype.hasOwnProperty.call(record, key)) return null;
   const entry = record[key];
-  // Touch key to maintain LRU order.
-  delete record[key];
-  record[key] = entry;
+  state.lruCounter = (state.lruCounter ?? 0) + 1;
+  entry.seq = state.lruCounter;
   return entry;
 }
 
@@ -70,6 +72,8 @@ export function createNoopCache() {
     setShotNotes: async () => {},
     getFirmwareInfo: () => null,
     setFirmwareInfo: async () => {},
+    getLatestShotId: () => null,
+    setLatestShotId: async () => {},
   };
 }
 
@@ -150,11 +154,11 @@ export function createSnapshotCache(cacheDir) {
       return persist();
     },
 
-    getProfile: id => getBounded(state.profilesById, String(id)),
+    getProfile: id => getBounded(state, state.profilesById, String(id)),
     setProfile(profile, { updateList = false } = {}) {
       if (!profile || !profile.id) return Promise.resolve();
       const id = String(profile.id);
-      setBounded(state.profilesById, id, { data: profile, cachedAt: nowIso() }, MAX_PROFILES_BY_ID);
+      setBounded(state, state.profilesById, id, profile, nowIso(), MAX_PROFILES_BY_ID);
       if (updateList && state.profilesList?.data) {
         const summary = { id, label: profile.label, utility: Boolean(profile.utility) };
         const existingIdx = state.profilesList.data.findIndex(p => p.id === id);
@@ -197,29 +201,42 @@ export function createSnapshotCache(cacheDir) {
         data: { version: result.version, entries: merged },
         cachedAt: nowIso(),
       };
+      if (merged[0]?.id !== undefined) {
+        state.latestShotId = String(merged[0].id);
+      }
       return persist();
     },
 
     getAllShots: () => state.allShots,
     setAllShots(result) {
       state.allShots = { data: result, cachedAt: nowIso() };
+      if (result?.entries?.[0]?.id !== undefined) {
+        state.latestShotId = String(result.entries[0].id);
+      }
       return persist();
     },
 
-    getShotLog: id => getBounded(state.shotLogsById, String(id)),
+    getShotLog: id => getBounded(state, state.shotLogsById, String(id)),
     setShotLog(id, parsedLog) {
-      setBounded(state.shotLogsById, String(id), { data: parsedLog, cachedAt: nowIso() }, MAX_SHOT_DETAILS_BY_ID);
+      setBounded(state, state.shotLogsById, String(id), parsedLog, nowIso(), MAX_SHOT_DETAILS_BY_ID);
       return persist();
     },
 
-    getShotNotes: id => getBounded(state.shotNotesById, String(id)),
+    getShotNotes: id => getBounded(state, state.shotNotesById, String(id)),
     setShotNotes(id, notes) {
       const key = String(id);
-      setBounded(state.shotNotesById, key, { data: notes, cachedAt: nowIso() }, MAX_SHOT_NOTES_BY_ID);
+      setBounded(state, state.shotNotesById, key, notes, nowIso(), MAX_SHOT_NOTES_BY_ID);
       if (notes && typeof notes === 'object') {
         updateShotIndexEntry(state.recentShots, key, notes);
         updateShotIndexEntry(state.allShots, key, notes);
       }
+      return persist();
+    },
+
+    getLatestShotId: () => state.latestShotId ?? null,
+    setLatestShotId(id) {
+      if (id === undefined || id === null || id === '') return Promise.resolve();
+      state.latestShotId = String(id);
       return persist();
     },
 

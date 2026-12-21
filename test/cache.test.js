@@ -50,6 +50,17 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     await cache.setFirmwareInfo({ displayVersion: 'v1.0.0', controllerVersion: 'v1.0.0' });
     await cache.deleteProfile('p2');
 
+    // Verify monotonic LRU eviction works accurately for numeric shot IDs.
+    for (let i = 2; i <= 51; i += 1) {
+      await cache.setShotLog(String(i), { id: String(i), samples: [] });
+    }
+    // Touch shot 2 so shot 3 becomes the least recently used entry.
+    assert.ok(cache.getShotLog('2'));
+    await cache.setShotLog('1', { id: '1', samples: [] });
+    assert.ok(cache.getShotLog('1'), 'newly inserted numeric ID 1 must not be evicted');
+    assert.ok(cache.getShotLog('2'), 'recently accessed numeric ID 2 must stay cached');
+    assert.equal(cache.getShotLog('3'), null, 'least recently used numeric ID 3 should be evicted');
+
     // Reload from disk into a fresh cache instance.
     const reloaded = createSnapshotCache(dir);
     await reloaded.load();
@@ -86,6 +97,23 @@ test('tools fall back to cached reads offline while status and writes still fail
         phases: [{ name: 'Brew', phase: 'brew', valve: 1, duration: 30, pump: { target: 'pressure', pressure: 8, flow: 0 } }],
       }),
       listRecentShots: async () => ({ version: 2, entries: [{ id: '1', timestamp: 100, durationMs: 30000, volumeMl: 36, rating: 4, profileId: 'adapt', profileName: 'Adaptive v2', averageTemperatureC: 93, maximumPressureBar: 8, averageFlowMlPerSecond: 2, completed: true, hasNotes: false }] }),
+      getLatestShotId: async () => '99',
+      getShotLog: async id => ({
+        id: String(id),
+        version: 8,
+        profile: 'Adaptive v2',
+        profileId: 'adapt',
+        timestamp: 1_700_000_099,
+        duration: 30_000,
+        volume: 38,
+        incomplete: false,
+        finalExitReason: 9,
+        finalExitReasonLabel: 'Ratio target',
+        brewDelay: 0,
+        phaseTransitions: [],
+        samples: [{ t: 0, ct: 93, cp: 8, fl: 2, v: 0 }],
+      }),
+      getShotNotes: async () => null,
       deleteProfile: async () => ({ ok: true, deleted: 'adapt' }),
     };
 
@@ -102,14 +130,19 @@ test('tools fall back to cached reads offline while status and writes still fail
     };
     registerTools(fakeServer, withClient, { cache });
 
-    // Prime cache while online.
+    // Prime cache while online; call default analyze_shot last so it persists latestShotId '99' itself.
     await handlers.get('get_machine_info')({});
     await handlers.get('list_profiles')({});
     await handlers.get('get_profile')({ id: 'adapt' });
     await handlers.get('list_recent_shots')({ limit: 8 });
+    await handlers.get('analyze_shot')({ includeCurve: false, maxCurvePoints: 40 });
 
     // Go offline.
     online = false;
+
+    const analyzeOffline = await handlers.get('analyze_shot')({ includeCurve: false, maxCurvePoints: 40 });
+    assert.equal(analyzeOffline.structuredContent.cached, true);
+    assert.equal(analyzeOffline.structuredContent.id, '99');
 
     const infoOffline = await handlers.get('get_machine_info')({});
     assert.match(infoOffline.content[0].text, /Offline \(cached snapshot/);
