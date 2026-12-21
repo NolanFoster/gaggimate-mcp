@@ -343,7 +343,11 @@ export function analyzeShotData(parsed, { notes = null, includeCurve = false, ma
   const timeToFirstDropMs = firstDropSample?.t ?? null;
 
   const doseInNum = notes?.doseIn ? Number(notes.doseIn) : NaN;
-  const effectiveYield = notes?.doseOut ? Number(notes.doseOut) : parsed.volume;
+  const doseOutNum = notes?.doseOut ? Number(notes.doseOut) : NaN;
+  const recordedVolumeMl = round(parsed.volume, 1);
+  const effectiveYield = Number.isFinite(doseOutNum) && doseOutNum > 0
+    ? doseOutNum
+    : parsed.volume;
   const brewRatio = Number.isFinite(doseInNum) && doseInNum > 0 && typeof effectiveYield === 'number' && effectiveYield > 0
     ? round(effectiveYield / doseInNum, 2)
     : (notes?.ratio ? Number(notes.ratio) : null);
@@ -400,7 +404,8 @@ export function analyzeShotData(parsed, { notes = null, includeCurve = false, ma
     profileId: parsed.profileId,
     timestamp: parsed.timestamp,
     durationMs: parsed.duration,
-    volumeMl: round(parsed.volume, 1),
+    volumeMl: round(effectiveYield, 1),
+    recordedVolumeMl,
     brewRatio,
     timeToFirstDropMs,
     incomplete: parsed.incomplete,

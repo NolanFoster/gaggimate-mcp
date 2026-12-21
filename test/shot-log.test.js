@@ -126,6 +126,15 @@ test('analyzeShotData computes metrics, observations, and preserves phase bounda
   });
 
   assert.equal(analysis.brewRatio, 2.11);
+  assert.equal(analysis.volumeMl, 38);
+  assert.equal(analysis.recordedVolumeMl, 38);
+
+  const overridden = analyzeShotData(parsed, {
+    notes: { doseIn: '18.0', doseOut: '45.0' },
+  });
+  assert.equal(overridden.volumeMl, 45);
+  assert.equal(overridden.recordedVolumeMl, 38);
+  assert.equal(overridden.brewRatio, 2.5);
   assert.equal(analysis.timeToFirstDropMs, 6000);
   assert.equal(analysis.metrics.peakPressureBar, 9.2);
   assert.equal(analysis.phaseSummaries.length, 2);

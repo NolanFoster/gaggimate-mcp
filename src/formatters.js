@@ -319,7 +319,10 @@ export function formatShotAnalysis(analysis) {
   ];
   if (analysis.volumeMl !== null) {
     const ratio = analysis.brewRatio !== null ? ` (1:${analysis.brewRatio})` : '';
-    lines.push(`- Yield: ${analysis.volumeMl} g${ratio}`);
+    const recordedNote = analysis.recordedVolumeMl !== null && analysis.recordedVolumeMl !== analysis.volumeMl
+      ? ` [recorded ${analysis.recordedVolumeMl} g]`
+      : '';
+    lines.push(`- Yield: ${analysis.volumeMl} g${ratio}${recordedNote}`);
   }
   if (analysis.timeToFirstDropMs !== null) {
     lines.push(`- First drop: ${fmtDuration(analysis.timeToFirstDropMs)}`);
