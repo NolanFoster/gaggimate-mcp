@@ -70,6 +70,10 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     assert.equal(reloaded.getRecentShots().data.entries[0].rating, 5);
     assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 41.2);
     assert.equal(reloaded.getFirmwareInfo().data.displayVersion, 'v1.0.0');
+
+    // Replacement notes omitting rating should clear the cached index rating.
+    await reloaded.setShotNotes('3', { id: '3', notes: 'No rating now' });
+    assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

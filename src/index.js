@@ -16,10 +16,15 @@ const server = new McpServer({ name: 'gaggimate-mcp', version: '0.1.0' });
 registerTools(server, withClient, { cache });
 
 const stopCacheSync = startCacheSync(withClient, cache, cacheSyncIntervalMs);
-const cleanup = () => stopCacheSync();
-process.once('SIGINT', cleanup);
-process.once('SIGTERM', cleanup);
-process.stdin.once('end', cleanup);
-
 const transport = new StdioServerTransport();
+
+const shutdown = exitCode => {
+  stopCacheSync();
+  Promise.resolve(transport.close()).catch(() => {}).finally(() => process.exit(exitCode));
+};
+
+process.once('SIGINT', () => shutdown(130));
+process.once('SIGTERM', () => shutdown(143));
+process.stdin.once('end', () => stopCacheSync());
+
 await server.connect(transport);

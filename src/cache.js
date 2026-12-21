@@ -114,9 +114,7 @@ export function createSnapshotCache(cacheDir) {
     const target = indexEntry.data.entries.find(e => String(e.id) === String(id));
     if (!target) return;
     target.hasNotes = true;
-    if (notes.rating !== undefined) {
-      target.rating = notes.rating > 0 ? notes.rating : null;
-    }
+    target.rating = typeof notes.rating === 'number' && notes.rating > 0 ? notes.rating : null;
     if (typeof notes.doseOut === 'string' && notes.doseOut !== '') {
       const vol = Number(notes.doseOut);
       if (Number.isFinite(vol) && vol > 0) target.volumeMl = Number(vol.toFixed(1));
