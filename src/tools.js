@@ -129,7 +129,7 @@ export function registerTools(server, withClient, { cache = createNoopCache() } 
   }, async ({ limit }) => {
     try {
       const recent = await withClient(client => client.listRecentShots(limit));
-      await cache.setRecentShots(recent);
+      await cache.setRecentShots(recent, { limit });
       return toolResult(formatRecentShots(recent));
     } catch (err) {
       const cached = cache.getRecentShots();

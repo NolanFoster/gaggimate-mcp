@@ -212,8 +212,10 @@ export function createSnapshotCache(cacheDir) {
     },
 
     getRecentShots: () => state.recentShots,
-    setRecentShots(result) {
+    setRecentShots(result, { limit = MAX_RECENT_SHOTS } = {}) {
       const incoming = Array.isArray(result?.entries) ? result.entries : [];
+      const previous = Array.isArray(state.recentShots?.data?.entries) ? state.recentShots.data.entries : [];
+
       if (incoming.length === 0) {
         state.recentShots = {
           data: { version: result?.version ?? 1, entries: [] },
@@ -223,18 +225,27 @@ export function createSnapshotCache(cacheDir) {
         state.latestShotId = null;
         return persist();
       }
-      const mergedMap = new Map();
-      if (Array.isArray(state.recentShots?.data?.entries)) {
-        for (const entry of state.recentShots.data.entries) {
-          mergedMap.set(String(entry.id), entry);
-        }
+
+      const incomingIds = new Set(incoming.map(e => String(e.id)));
+      let reconciled;
+      if (incoming.length < limit) {
+        // Response contains every non-deleted shot on the machine.
+        reconciled = [...incoming];
+      } else {
+        // Response is authoritative for entries at or newer than the oldest returned shot.
+        const oldestIncomingTs = Math.min(...incoming.map(e => e.timestamp ?? 0));
+        const olderKept = previous.filter(e => !incomingIds.has(String(e.id)) && (e.timestamp ?? 0) < oldestIncomingTs);
+        reconciled = [...incoming, ...olderKept];
       }
-      for (const entry of incoming) {
-        mergedMap.set(String(entry.id), entry);
+
+      reconciled.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0) || Number(b.id) - Number(a.id));
+      const merged = reconciled.slice(0, MAX_RECENT_SHOTS);
+      const mergedIds = new Set(merged.map(e => String(e.id)));
+      const deletedAny = previous.some(e => !mergedIds.has(String(e.id)));
+      if (deletedAny) {
+        state.allShots = null;
       }
-      const merged = [...mergedMap.values()]
-        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
-        .slice(0, MAX_RECENT_SHOTS);
+
       state.recentShots = {
         data: { version: result.version, entries: merged },
         cachedAt: nowIso(),

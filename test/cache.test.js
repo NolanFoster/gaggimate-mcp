@@ -41,11 +41,11 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
         { id: '2', timestamp: 200, volumeMl: 38, rating: null, hasNotes: false },
       ],
     });
-    // Smaller recent fetch keeps older cached entry #1.
+    // Smaller recent fetch (limit=1) keeps older cached entry #1 and #2.
     await cache.setRecentShots({
       version: 2,
       entries: [{ id: '3', timestamp: 300, volumeMl: 40, rating: null, hasNotes: false }],
-    });
+    }, { limit: 1 });
     await cache.setShotNotes('3', { id: '3', rating: 5, doseOut: '41.2' });
     await cache.setFirmwareInfo({ displayVersion: 'v1.0.0', controllerVersion: 'v1.0.0' });
     await cache.deleteProfile('p2');
@@ -85,6 +85,36 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     assert.equal(reloaded.getRecentShots().data.entries[0].hasNotes, false);
     assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
     assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 40);
+
+    // Nonempty refresh with limit > count removes deleted shots (e.g. shot #3 deleted).
+    await reloaded.setRecentShots({
+      version: 2,
+      entries: [
+        { id: '2', timestamp: 200, volumeMl: 38, rating: null, hasNotes: false },
+        { id: '1', timestamp: 100, volumeMl: 36, rating: null, hasNotes: false },
+      ],
+    }, { limit: 8 });
+    assert.deepEqual(reloaded.getRecentShots().data.entries.map(e => e.id), ['2', '1']);
+    assert.equal(reloaded.getLatestShotId(), '2');
+
+    // Refresh covering a window (limit=1) removes deleted shot newer than window boundary while keeping older shot #1.
+    await reloaded.setRecentShots({
+      version: 2,
+      entries: [{ id: '2', timestamp: 200, volumeMl: 38, rating: null, hasNotes: false }],
+    }, { limit: 1 });
+    await reloaded.setRecentShots({
+      version: 2,
+      entries: [{ id: '4', timestamp: 400, volumeMl: 37, rating: null, hasNotes: false }],
+    }, { limit: 2 });
+    // Now cache has [4, 2, 1]; refresh with limit=2 returning [4, 1] drops deleted #2 inside the window.
+    await reloaded.setRecentShots({
+      version: 2,
+      entries: [
+        { id: '4', timestamp: 400, volumeMl: 37, rating: null, hasNotes: false },
+        { id: '1', timestamp: 100, volumeMl: 36, rating: null, hasNotes: false },
+      ],
+    }, { limit: 2 });
+    assert.deepEqual(reloaded.getRecentShots().data.entries.map(e => e.id), ['4', '1']);
 
     // Authoritative empty recent-shot refresh clears cached shots and latestShotId.
     await reloaded.setRecentShots({ version: 2, entries: [] });
