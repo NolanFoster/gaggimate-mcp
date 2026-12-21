@@ -27,4 +27,6 @@
   <Config Name="PORT" Target="PORT" Default="8095" Mode="" Description="Internal listening port inside the container." Type="Variable" Display="advanced" Required="false" Mask="false">8095</Config>
   <Config Name="MCP_PATH" Target="MCP_PATH" Default="/mcp,/mcp/gaggimate" Mode="" Description="Comma-separated HTTP paths for the Streamable HTTP MCP endpoint." Type="Variable" Display="advanced" Required="false" Mask="false">/mcp,/mcp/gaggimate</Config>
   <Config Name="MCP_AUTH_TOKEN" Target="MCP_AUTH_TOKEN" Default="" Mode="" Description="Optional Bearer token (minimum 16 chars; recommended 64-char hex from openssl rand -hex 32). Required if exposing via a tunnel or reverse proxy." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="CACHE_DIR" Target="CACHE_DIR" Default="" Mode="" Description="Optional writable directory for offline read cache (e.g. /data with a volume mount). Leave empty when using --read-only without a cache volume." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="CACHE_SYNC_INTERVAL_MS" Target="CACHE_SYNC_INTERVAL_MS" Default="300000" Mode="" Description="Background snapshot sync interval in ms when CACHE_DIR is set (0 disables background sync)." Type="Variable" Display="advanced" Required="false" Mask="false">300000</Config>
 </Container>

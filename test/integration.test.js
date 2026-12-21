@@ -108,6 +108,11 @@ before(async () => {
       response.end(shotIndexFixture());
       return;
     }
+    if (request.url === '/api/scales/info') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ connected: true, name: 'Bookoo', battery: 82, rssi: -55, savedName: 'Bookoo' }));
+      return;
+    }
     if (request.url === '/api/history/000003.slog') {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
       response.end(shotLogFixture(3));
@@ -274,6 +279,19 @@ before(async () => {
       if (message.tp === 'req:history:notes:save') {
         storedNotes.set(String(message.id), message.notes);
         socket.send(JSON.stringify({ tp: 'res:history:notes:save', rid: message.rid, msg: 'Ok' }));
+      }
+      if (message.tp === 'req:ota-settings') {
+        socket.send(JSON.stringify({
+          tp: 'res:ota-settings',
+          displayVersion: 'v1.8.0',
+          controllerVersion: 'v1.8.0',
+          latestVersion: 'v1.9.0',
+          hardware: 'Gaggia Classic Pro',
+          channel: 'release',
+          displayUpdateAvailable: true,
+          controllerUpdateAvailable: false,
+          updating: false,
+        }));
       }
     });
   });
@@ -486,6 +504,18 @@ test('timeout configuration is bounded', () => {
   assert.equal(parseTimeout('1000'), 1000);
   assert.throws(() => parseTimeout('999'), /between 1000 and 30000/);
   assert.throws(() => parseTimeout('30001'), /between 1000 and 30000/);
+});
+
+test('firmware info and scale info read from WS and HTTP endpoints', async () => {
+  const fw = await client.getFirmwareInfo();
+  assert.equal(fw.displayVersion, 'v1.8.0');
+  assert.equal(fw.displayUpdateAvailable, true);
+  assert.equal(fw.hardware, 'Gaggia Classic Pro');
+
+  const scale = await client.getScaleInfo();
+  assert.equal(scale.connected, true);
+  assert.equal(scale.name, 'Bookoo');
+  assert.equal(scale.battery, 82);
 });
 
 test('shot log, notes merge/replace/auto-ratio, and full index methods work end-to-end', async () => {

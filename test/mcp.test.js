@@ -256,6 +256,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   const expectedTools = [
     'analyze_shot',
     'delete_profile',
+    'get_machine_info',
     'get_machine_status',
     'get_profile',
     'list_profiles',
@@ -267,7 +268,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   ];
   assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), expectedTools);
   const byName = Object.fromEntries(toolsList.result.tools.map(t => [t.name, t]));
-  for (const name of ['analyze_shot', 'get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots', 'search_shots']) {
+  for (const name of ['analyze_shot', 'get_machine_info', 'get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots', 'search_shots']) {
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }

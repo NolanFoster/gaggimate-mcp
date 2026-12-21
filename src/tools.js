@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import { createNoopCache } from './cache.js';
 import {
+  formatMachineInfo,
   formatMachineStatus,
   formatProfile,
   formatProfilesList,
@@ -8,6 +10,7 @@ import {
   formatShotNotesSaved,
   formatShotSearch,
   formatUpsertResult,
+  markOfflineResult,
   toolResult,
 } from './formatters.js';
 import {
@@ -17,7 +20,7 @@ import {
   upsertProfileInputSchema,
 } from './profile-schema.js';
 import { analyzeShotData } from './shot-log.js';
-import { shotIdSchema, shotNotesFieldsSchema } from './shot-notes-schema.js';
+import { normalizeShotId, shotIdSchema, shotNotesFieldsSchema } from './shot-notes-schema.js';
 
 const readOnlyAnnotations = {
   readOnlyHint: true,
@@ -51,38 +54,102 @@ function validateProfile(candidate) {
   return profileInputSchema.parse(candidate);
 }
 
-export function registerTools(server, withClient) {
+export function registerTools(server, withClient, { cache = createNoopCache() } = {}) {
   server.registerTool('get_machine_status', {
-    description: 'Get the GaggiMate machine current state, active profile, temperature/pressure/flow telemetry, water level, scale status, and any active warnings.',
+    description: 'Get the GaggiMate machine current live state, active profile, temperature/pressure/flow telemetry, scale weight, water level, process progress, and active warnings. Always live (never cached).',
     inputSchema: {},
     annotations: readOnlyAnnotations,
   }, async () => toolResult(formatMachineStatus(await withClient(client => client.getStatus()))));
 
-  server.registerTool('list_profiles', {
-    description: 'List all GaggiMate brew and utility profiles with their IDs and labels.',
+  server.registerTool('get_machine_info', {
+    description: 'Get GaggiMate hardware, display/controller firmware versions, update availability, and Bluetooth scale info. Falls back to cached firmware info when the machine is powered off and CACHE_DIR is enabled.',
     inputSchema: {},
     annotations: readOnlyAnnotations,
-  }, async () => toolResult(formatProfilesList(await withClient(client => client.listProfiles()))));
+  }, async () => {
+    try {
+      const info = await withClient(async client => {
+        const [fwResult, scaleResult] = await Promise.allSettled([
+          client.getFirmwareInfo(),
+          client.getScaleInfo(),
+        ]);
+        const firmware = fwResult.status === 'fulfilled' ? fwResult.value : null;
+        const scale = scaleResult.status === 'fulfilled' ? scaleResult.value : null;
+        if (!firmware && !scale) {
+          throw fwResult.reason ?? scaleResult.reason ?? new Error('Unable to read machine info');
+        }
+        return { firmware, scale };
+      });
+      if (info.firmware) await cache.setFirmwareInfo(info.firmware);
+      return toolResult(formatMachineInfo(info));
+    } catch (err) {
+      const cachedFw = cache.getFirmwareInfo();
+      if (cachedFw) {
+        return markOfflineResult(formatMachineInfo({ firmware: cachedFw.data, scale: null }), cachedFw.cachedAt);
+      }
+      throw err;
+    }
+  });
+
+  server.registerTool('list_profiles', {
+    description: 'List all GaggiMate brew and utility profiles with their IDs and labels. Falls back to cache when offline if CACHE_DIR is configured.',
+    inputSchema: {},
+    annotations: readOnlyAnnotations,
+  }, async () => {
+    try {
+      const profiles = await withClient(client => client.listProfiles());
+      await cache.setProfilesList(profiles);
+      return toolResult(formatProfilesList(profiles));
+    } catch (err) {
+      const cached = cache.getProfilesList();
+      if (cached) return markOfflineResult(formatProfilesList(cached.data), cached.cachedAt);
+      throw err;
+    }
+  });
 
   server.registerTool('get_profile', {
-    description: 'Inspect one GaggiMate profile recipe in plain English (temperature, dose, phases, transitions, and stop conditions).',
+    description: 'Inspect one GaggiMate profile recipe in plain English (temperature, dose, phases, transitions, and stop conditions). Falls back to cache when offline if CACHE_DIR is configured.',
     inputSchema: { id: profileIdSchema },
     annotations: readOnlyAnnotations,
-  }, async ({ id }) => toolResult(formatProfile(await withClient(client => client.getProfile(id)))));
+  }, async ({ id }) => {
+    try {
+      const profile = await withClient(client => client.getProfile(id));
+      await cache.setProfile(profile);
+      return toolResult(formatProfile(profile));
+    } catch (err) {
+      const cached = cache.getProfile(id);
+      if (cached) return markOfflineResult(formatProfile(cached.data), cached.cachedAt);
+      throw err;
+    }
+  });
 
   server.registerTool('list_recent_shots', {
-    description: 'Review recent espresso shot summaries (duration, yield, temperature, pressure, flow, rating, notes flag).',
+    description: 'Review recent espresso shot summaries (duration, yield, temperature, pressure, flow, rating, notes flag). Falls back to cache when offline if CACHE_DIR is configured.',
     inputSchema: { limit: z.number().int().min(1).max(50).default(8) },
     annotations: readOnlyAnnotations,
-  }, async ({ limit }) => toolResult(formatRecentShots(await withClient(client => client.listRecentShots(limit)))));
+  }, async ({ limit }) => {
+    try {
+      const recent = await withClient(client => client.listRecentShots(limit));
+      await cache.setRecentShots(recent, { limit });
+      return toolResult(formatRecentShots(recent));
+    } catch (err) {
+      const cached = cache.getRecentShots();
+      if (cached) {
+        const sliced = { version: cached.data.version, entries: cached.data.entries.slice(0, limit) };
+        return markOfflineResult(formatRecentShots(sliced), cached.cachedAt);
+      }
+      throw err;
+    }
+  });
 
   server.registerTool('upsert_profile', {
     description: 'Create a new brew profile, patch an existing non-utility profile, or clone and tweak a base profile. Optionally select or favorite it immediately. Validates strictly against GaggiMate profile rules and protects utility profiles.',
     inputSchema: upsertProfileInputSchema,
     annotations: writeAnnotations,
-  }, async args => toolResult(
-    formatUpsertResult(await withClient(client => client.upsertProfile(args, validateProfile))),
-  ));
+  }, async args => {
+    const result = await withClient(client => client.upsertProfile(args, validateProfile));
+    await cache.setProfile(result.profile, { updateList: true });
+    return toolResult(formatUpsertResult(result));
+  });
 
   server.registerTool('manage_profile', {
     description: 'Organize profiles on the GaggiMate: select the active profile, favorite/unfavorite a profile, or set display order.',
@@ -111,11 +178,12 @@ export function registerTools(server, withClient) {
     annotations: destructiveAnnotations,
   }, async ({ id }) => {
     const result = await withClient(client => client.deleteProfile(id));
+    await cache.deleteProfile(result.deleted);
     return toolResult({ text: `Deleted profile \`${result.deleted}\`.`, data: result });
   });
 
   server.registerTool('analyze_shot', {
-    description: 'Analyze an espresso shot (defaults to the most recent shot if id is omitted): metrics, per-phase breakdown, plain-English observations, tasting notes, and an optional compact pressure/flow/temp/weight curve.',
+    description: 'Analyze an espresso shot (defaults to the most recent shot if id is omitted): metrics, per-phase breakdown, plain-English observations, tasting notes, and an optional compact pressure/flow/temp/weight curve. Falls back to cache when offline if CACHE_DIR is configured.',
     inputSchema: {
       id: shotIdSchema.optional().describe('Shot ID (omit to analyze the latest shot).'),
       includeCurve: z.boolean().default(false).describe('Include downsampled time-series curve points for detailed inspection.'),
@@ -123,15 +191,42 @@ export function registerTools(server, withClient) {
     },
     annotations: readOnlyAnnotations,
   }, async ({ id, includeCurve, maxCurvePoints }) => {
-    const analysis = await withClient(async client => {
-      const targetId = id ?? (await client.getLatestShotId());
-      const [parsed, notes] = await Promise.all([
-        client.getShotLog(targetId),
-        client.getShotNotes(targetId).catch(() => null),
-      ]);
-      return analyzeShotData(parsed, { notes, includeCurve, maxCurvePoints });
-    });
-    return toolResult(formatShotAnalysis(analysis));
+    try {
+      const { targetId, parsed, notes, notesFetched } = await withClient(async client => {
+        const resolvedId = id ? normalizeShotId(id) : (await client.getLatestShotId());
+        const [logResult, notesResult] = await Promise.allSettled([
+          client.getShotLog(resolvedId),
+          client.getShotNotes(resolvedId),
+        ]);
+        if (logResult.status === 'rejected') throw logResult.reason;
+        if (notesResult.status === 'fulfilled') {
+          return { targetId: resolvedId, parsed: logResult.value, notes: notesResult.value, notesFetched: true };
+        }
+        return {
+          targetId: resolvedId,
+          parsed: logResult.value,
+          notes: cache.getShotNotes(resolvedId)?.data ?? null,
+          notesFetched: false,
+        };
+      });
+      await cache.setShotLog(targetId, parsed);
+      if (notesFetched) await cache.setShotNotes(targetId, notes);
+      if (!id) await cache.setLatestShotId(targetId);
+      return toolResult(formatShotAnalysis(analyzeShotData(parsed, { notes, includeCurve, maxCurvePoints })));
+    } catch (err) {
+      const fallbackId = id
+        ? normalizeShotId(id)
+        : (cache.getLatestShotId() ?? cache.getRecentShots()?.data?.entries?.[0]?.id ?? cache.getAllShots()?.data?.entries?.[0]?.id);
+      const cachedLog = fallbackId ? cache.getShotLog(fallbackId) : null;
+      if (cachedLog) {
+        const cachedNotes = cache.getShotNotes(fallbackId)?.data ?? null;
+        return markOfflineResult(
+          formatShotAnalysis(analyzeShotData(cachedLog.data, { notes: cachedNotes, includeCurve, maxCurvePoints })),
+          cachedLog.cachedAt,
+        );
+      }
+      throw err;
+    }
   });
 
   server.registerTool('log_shot_notes', {
@@ -147,11 +242,13 @@ export function registerTools(server, withClient) {
       const targetId = id ?? (await client.getLatestShotId());
       return client.saveShotNotes(targetId, updates, { merge });
     });
+    await cache.setShotNotes(result.id, result.notes);
+    if (!id) await cache.setLatestShotId(result.id);
     return toolResult(formatShotNotesSaved(result));
   });
 
   server.registerTool('search_shots', {
-    description: 'Search full shot history with filters (profile, minimum rating, date range, completion) and return comparison averages plus a summary table.',
+    description: 'Search full shot history with filters (profile, minimum rating, date range, completion) and return comparison averages plus a summary table. Falls back to cache when offline if CACHE_DIR is configured.',
     inputSchema: {
       profileId: profileIdSchema.optional(),
       profileName: z.string().min(1).max(64).optional().describe('Case-insensitive substring match against profile name.'),
@@ -163,8 +260,7 @@ export function registerTools(server, withClient) {
     },
     annotations: readOnlyAnnotations,
   }, async ({ profileId, profileName, minRating, sinceTimestamp, untilTimestamp, completedOnly, limit }) => {
-    const result = await withClient(async client => {
-      const index = await client.listAllShots();
+    const filterIndex = index => {
       const needle = profileName?.toLowerCase();
       const matched = index.entries.filter(entry => {
         if (profileId && entry.profileId !== profileId) return false;
@@ -191,7 +287,16 @@ export function registerTools(server, withClient) {
         },
         entries: matched.slice(0, limit),
       };
-    });
-    return toolResult(formatShotSearch(result));
+    };
+
+    try {
+      const index = await withClient(client => client.listAllShots());
+      await cache.setAllShots(index);
+      return toolResult(formatShotSearch(filterIndex(index)));
+    } catch (err) {
+      const cached = cache.getAllShots();
+      if (cached) return markOfflineResult(formatShotSearch(filterIndex(cached.data)), cached.cachedAt);
+      throw err;
+    }
   });
 }

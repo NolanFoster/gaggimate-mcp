@@ -97,7 +97,8 @@ MCP client configuration:
 All tools return concise, LLM-friendly Markdown in `content[0].text` alongside semantic `structuredContent` for programmatic clients.
 
 Read-only:
-- `get_machine_status`: decoded machine state, active profile, live telemetry (with units), water level, scale info, and active warnings.
+- `get_machine_status`: decoded machine state, active profile, live telemetry (with units), scale weight, water level, process progress, and active warnings. Always live.
+- `get_machine_info`: hardware, display/controller firmware versions, update availability, and Bluetooth scale info.
 - `list_profiles`: brew and utility profiles grouped for quick selection.
 - `get_profile`: plain-English phase-by-phase recipe view for one profile.
 - `list_recent_shots`: scannable Markdown table of recent shot summaries (up to 50 entries).
@@ -111,6 +112,12 @@ Profile management (validated strictly against the GaggiMate profile schema; uti
 - `upsert_profile`: create a new profile, patch an existing profile (`id` + `changes`), or clone and tweak a base profile (`cloneFromId` + `changes`), with optional `select` and `favorite` flags in one call.
 - `manage_profile`: `select`, `favorite`, `unfavorite`, or `reorder` profiles.
 - `delete_profile` (`destructiveHint: true`): deletes a non-utility profile.
+
+## Optional Offline Cache
+
+When the GaggiMate is powered off daily, setting `CACHE_DIR` (for example `/data` mounted as a writable volume in Docker/Unraid) enables atomic snapshot caching (`snapshot.json`) with optional background sync (`CACHE_SYNC_INTERVAL_MS`, default `300000` ms, `0` disables):
+- Read tools (`list_profiles`, `get_profile`, `list_recent_shots`, `analyze_shot`, `search_shots`, and firmware info in `get_machine_info`) fall back to the cached snapshot when the machine is unreachable, clearly marking `cached: true`, `machineReachable: false`, and an offline banner with the snapshot timestamp.
+- `get_machine_status` and all write/delete tools never return cached data or silently succeed offline.
 
 ## Configuration
 
