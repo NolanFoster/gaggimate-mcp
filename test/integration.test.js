@@ -7,7 +7,7 @@ import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
 import { profileInputSchema } from '../src/profile-schema.js';
-import { formatMachineStatus } from '../src/formatters.js';
+import { formatMachineStatus, formatProfile } from '../src/formatters.js';
 
 let server;
 let wsServer;
@@ -440,12 +440,51 @@ test('formatMachineStatus preserves live volumetric weight and process progress'
     fl: 2.1,
     cw: 24.3,
     wl: 75,
+    warn: [{ k: 'switch', l: 2, a: true }],
     process: { a: 1, s: 'brew', l: 'Extraction', e: 18500, tt: 'volumetric', pt: 36, pp: 24.1 },
   });
   assert.equal(formatted.data.weightGrams, 24.3);
   assert.equal(formatted.data.process.targetType, 'volumetric');
   assert.equal(formatted.data.process.phaseTarget, 36);
   assert.equal(formatted.data.process.phaseProgress, 24.1);
+  assert.equal(formatted.data.activeWarnings[0].label, 'Steam switch active');
   assert.match(formatted.text, /Scale weight: 24\.3 g/);
   assert.match(formatted.text, /yield 24\.1 \/ 36 g/);
+  assert.match(formatted.text, /Steam switch active/);
+});
+
+test('formatProfile describes non-instant ramps with zero transition duration', () => {
+  const timeRamp = formatProfile({
+    id: 'p1',
+    label: 'Time Ramp',
+    type: 'pro',
+    description: '',
+    temperature: 93,
+    phases: [{
+      name: 'Ramp',
+      phase: 'brew',
+      valve: 1,
+      duration: 20,
+      transition: { type: 'linear', target: 'time', duration: 0, adaptive: false },
+      pump: { target: 'pressure', pressure: 9, flow: 0 },
+    }],
+  });
+  assert.match(timeRamp.text, /ramp linear full phase \(20s\)/);
+
+  const volRamp = formatProfile({
+    id: 'p2',
+    label: 'Vol Ramp',
+    type: 'pro',
+    description: '',
+    temperature: 93,
+    phases: [{
+      name: 'Ramp',
+      phase: 'brew',
+      valve: 1,
+      duration: 20,
+      transition: { type: 'ease-out', target: 'volumetric', duration: 0, adaptive: true },
+      pump: { target: 'pressure', pressure: 9, flow: 0 },
+    }],
+  });
+  assert.match(volRamp.text, /ramp ease-out auto span from volumetric target \(volumetric, adaptive\)/);
 });

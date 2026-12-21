@@ -9,7 +9,7 @@ const MODE_LABELS = {
 const WARNING_LABELS = {
   water: 'Low water',
   flush: 'Flush recommended',
-  switch: 'Brew switch active',
+  switch: 'Steam switch active',
   scaleConnected: 'Scale connection',
   scaleBattery: 'Low scale battery',
   temperature: 'Temperature',
@@ -244,9 +244,15 @@ export function formatProfile(profile, headingPrefix = '') {
       const rampTarget = phase.transition?.target && phase.transition.target !== 'time'
         ? `${phase.transition.target}, `
         : '';
-      const ramp = phase.transition && phase.transition.type !== 'instant' && phase.transition.duration > 0
-        ? `; ramp ${phase.transition.type} ${phase.transition.duration}${rampUnit} (${rampTarget}${phase.transition.adaptive ? 'adaptive' : 'from setpoint'})`
-        : '';
+      let ramp = '';
+      if (phase.transition && phase.transition.type !== 'instant') {
+        const spanText = phase.transition.duration > 0
+          ? `${phase.transition.duration}${rampUnit}`
+          : (!phase.transition.target || phase.transition.target === 'time')
+            ? `full phase (${phase.duration}s)`
+            : `auto span from ${phase.transition.target} target`;
+        ramp = `; ramp ${phase.transition.type} ${spanText} (${rampTarget}${phase.transition.adaptive ? 'adaptive' : 'from setpoint'})`;
+      }
       const targets = Array.isArray(phase.targets) && phase.targets.length > 0
         ? ` — stop at ${phase.targets.map(describeTarget).join(' OR ')}`
         : ' — runs full duration';
