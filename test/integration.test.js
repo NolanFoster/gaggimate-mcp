@@ -147,6 +147,27 @@ before(async () => {
           } }));
           return;
         }
+        if (message.id === 'long-label') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+            id: 'long-label',
+            label: 'A'.repeat(64),
+            type: 'standard',
+            description: 'Max-length label',
+            temperature: 93,
+            dose: 0,
+            utility: false,
+            favorite: false,
+            selected: false,
+            phases: [{
+              name: 'Extract',
+              phase: 'brew',
+              valve: 1,
+              duration: 30,
+              pump: { target: 'pressure', pressure: 9, flow: 0 },
+            }],
+          } }));
+          return;
+        }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
           id: message.id,
           label: 'Default',
@@ -338,6 +359,14 @@ test('profile write/delete methods handle create, update, organize, and protect 
   assert.equal('favorite' in roundTrip.profile, false);
   assert.equal('selected' in roundTrip.profile, false);
   assert.equal('dose' in roundTrip.profile, false);
+
+  const longClone = await client.upsertProfile(
+    { cloneFromId: 'long-label' },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(longClone.action, 'cloned');
+  assert.equal(longClone.profile.label.length, 64);
+  assert.ok(longClone.profile.label.endsWith(' (Copy)'));
 
   await assert.rejects(
     () => client.upsertProfile({ cloneFromId: 'descale' }, candidate => candidate),

@@ -111,10 +111,12 @@ export class GaggimateClient {
       }
       const { id: _id, favorite: _f, selected: _s, ...base } = existing;
       if (base.dose === 0) delete base.dose;
+      const suffix = ' (Copy)';
+      const defaultCloneLabel = `${String(existing.label).trim().slice(0, 64 - suffix.length).trimEnd()}${suffix}`;
       payload = {
         ...base,
         ...changes,
-        label: changes?.label ?? `${existing.label} (Copy)`,
+        label: changes?.label ?? defaultCloneLabel,
       };
       action = 'cloned';
     } else {
