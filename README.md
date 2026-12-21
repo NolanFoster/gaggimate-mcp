@@ -8,7 +8,7 @@ A small, **read-only** Model Context Protocol (MCP) server for querying a GaggiM
 
 - The server communicates only with the configured device address, and only over HTTP/WebSocket.
 - The configured address must be a private/link-local IP address or `localhost`; public Internet addresses, URL credentials, path prefixes, HTTPS, redirects, and other hosts are rejected.
-- The MCP server uses **stdio** and does not open a listening port.
+- The default MCP entrypoint uses **stdio** and does not open a listening port. An optional LAN-only Streamable HTTP server (`src/http.js` / Docker image) opens a port without authentication and must only be run on a trusted LAN.
 - All exposed tools are read-only. No brew, flush, heater, settings, profile write/delete, OTA, or history mutation commands are exposed.
 - The server deliberately does not call `GET /api/settings`: that firmware endpoint returns saved Wi-Fi and Home Assistant credentials among other settings.
 - GaggiMate's local API has no authentication in the protocol inspected. Keep the machine on a trusted LAN and secure the MCP host; do not expose its network to untrusted clients.
@@ -44,6 +44,50 @@ The process speaks MCP over standard input/output. Configure your MCP client to 
 ```
 
 Do not put device credentials in the MCP configuration; this server does not use any. A normal residential private address such as `192.168.x.x`, `10.x.x.x`, or `172.16.x.x`–`172.31.x.x` is accepted. Link-local addresses are accepted when directly reachable. `.env.example` documents the supported variable names; the server intentionally does not load local env files.
+
+## Docker / Streamable HTTP (LAN-only)
+
+For running as a local-network service (for example on Unraid or another LAN Docker host), this repository also includes a stateless Streamable HTTP server (`src/http.js`) and publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GHCR:
+
+```
+ghcr.io/nolanfoster/gaggimate-mcp:latest
+```
+
+Run directly with Node:
+
+```sh
+GAGGIMATE_URL=http://gaggimate.local npm run start:http
+```
+
+Or with Docker Compose (`docker-compose.yml`, hardened with read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges:true`, and a 128 MB memory limit):
+
+```sh
+docker compose up -d
+```
+
+Unraid users can import `unraid/my-gaggimate-mcp.xml` into `/boot/config/plugins/dockerMan/templates-user/my-gaggimate-mcp.xml` and add the container from the **Docker** tab.
+
+HTTP mode defaults to `GAGGIMATE_URL=http://gaggimate.local` and resolves `.local` hostnames dynamically to a private IP before validating against the same origin/private-IP rules:
+1. OS DNS lookup for the configured hostname.
+2. On fallback for `.local` names: bare-name router DHCP DNS lookup (for Docker `bridge` networks) and direct multicast mDNS (`224.0.0.251:5353`, for `host` networking).
+
+If your router does not serve DHCP hostnames in DNS, either use `network_mode: host` (Unraid **Host** network) for direct mDNS, or set `GAGGIMATE_URL` to a reserved private IP such as `http://192.168.1.50`.
+
+Endpoints:
+- `GET /healthz`: liveness check (`{"status":"ok"}`)
+- `POST /mcp` (configurable via `MCP_PATH`): stateless Streamable HTTP MCP endpoint
+
+MCP client configuration:
+
+```json
+{
+  "mcpServers": {
+    "gaggimate": {
+      "url": "http://<host-ip>:8095/mcp"
+    }
+  }
+}
+```
 
 ## Tools
 

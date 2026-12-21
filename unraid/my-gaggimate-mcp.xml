@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>gaggimate-mcp</Name>
+  <Repository>ghcr.io/nolanfoster/gaggimate-mcp:latest</Repository>
+  <Registry>https://ghcr.io</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/NolanFoster/gaggimate-mcp</Support>
+  <Project>https://github.com/NolanFoster/gaggimate-mcp</Project>
+  <Overview>LAN-only, read-only Streamable HTTP MCP server for querying a GaggiMate espresso machine over HTTP/WebSocket. Exposes no brew, heater, settings, or write commands and requires no authentication on a trusted LAN.</Overview>
+  <Category>HomeAutomation: Tools:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--read-only --cap-drop=ALL --security-opt=no-new-privileges:true --memory=128m</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="MCP HTTP Port" Target="8095" Default="8095" Mode="tcp" Description="Host port exposing the LAN-only Streamable HTTP MCP endpoint (/mcp) and health check (/healthz)." Type="Port" Display="always" Required="true" Mask="false">8095</Config>
+  <Config Name="GAGGIMATE_URL" Target="GAGGIMATE_URL" Default="http://gaggimate.local" Mode="" Description="Origin-only HTTP URL for the GaggiMate display. Supports .local mDNS / single-label LAN hostnames (resolved to private IPs) as well as private or link-local IP addresses." Type="Variable" Display="always" Required="true" Mask="false">http://gaggimate.local</Config>
+  <Config Name="GAGGIMATE_TIMEOUT_MS" Target="GAGGIMATE_TIMEOUT_MS" Default="5000" Mode="" Description="Request timeout in milliseconds (1000-30000)." Type="Variable" Display="always" Required="false" Mask="false">5000</Config>
+  <Config Name="PORT" Target="PORT" Default="8095" Mode="" Description="Internal listening port inside the container." Type="Variable" Display="advanced" Required="false" Mask="false">8095</Config>
+  <Config Name="MCP_PATH" Target="MCP_PATH" Default="/mcp" Mode="" Description="HTTP path for the Streamable HTTP MCP endpoint." Type="Variable" Display="advanced" Required="false" Mask="false">/mcp</Config>
+</Container>

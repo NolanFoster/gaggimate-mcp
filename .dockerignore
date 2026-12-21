@@ -1,0 +1,11 @@
+.git
+.github
+node_modules
+test
+unraid
+coverage
+.env
+.env.*
+docker-compose.yml
+README.md
+.DS_Store

@@ -1,0 +1,20 @@
+services:
+  gaggimate-mcp:
+    container_name: gaggimate-mcp
+    image: ${IMAGE:-ghcr.io/nolanfoster/gaggimate-mcp:latest}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8095}:8095"
+    environment:
+      GAGGIMATE_URL: ${GAGGIMATE_URL:-http://gaggimate.local}
+      GAGGIMATE_TIMEOUT_MS: ${GAGGIMATE_TIMEOUT_MS:-5000}
+      PORT: "8095"
+      HOST: 0.0.0.0
+      MCP_PATH: ${MCP_PATH:-/mcp}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
