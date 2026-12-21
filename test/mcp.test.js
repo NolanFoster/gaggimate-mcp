@@ -112,8 +112,30 @@ before(async () => {
         socket.send(JSON.stringify({
           tp: 'res:profiles:load',
           rid: message.rid,
-          profile: { id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [] },
+          profile: { id: message.id, label: 'Default', type: 'standard', temperature: 93, utility: false, phases: [] },
         }));
+      }
+      if (message.tp === 'req:profiles:save') {
+        socket.send(JSON.stringify({
+          tp: 'res:profiles:save',
+          rid: message.rid,
+          profile: { ...message.profile, id: message.profile.id || 'created-1' },
+        }));
+      }
+      if (message.tp === 'req:profiles:select') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:favorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:favorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:unfavorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:unfavorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:reorder') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:reorder', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:delete') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:delete', rid: message.rid }));
       }
     });
   });
@@ -157,13 +179,28 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   send(child, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
   const toolsList = await toolsListPromise;
   assert.equal(toolsList.error, undefined, stderr);
-  assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), [
-    'get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots',
-  ]);
-  for (const tool of toolsList.result.tools) {
-    assert.equal(tool.annotations?.readOnlyHint, true);
-    assert.equal(tool.annotations?.destructiveHint, false);
+  const expectedTools = [
+    'delete_profile',
+    'favorite_profile',
+    'get_machine_status',
+    'get_profile',
+    'list_profiles',
+    'list_recent_shots',
+    'reorder_profiles',
+    'save_profile',
+    'select_profile',
+    'unfavorite_profile',
+  ];
+  assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), expectedTools);
+  const byName = Object.fromEntries(toolsList.result.tools.map(t => [t.name, t]));
+  for (const name of ['get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots']) {
+    assert.equal(byName[name].annotations?.readOnlyHint, true);
+    assert.equal(byName[name].annotations?.destructiveHint, false);
   }
+  assert.equal(byName.save_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.save_profile.annotations?.destructiveHint, false);
+  assert.equal(byName.delete_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.delete_profile.annotations?.destructiveHint, true);
 
   const statusPromise = waitForJsonRpc(child, 3);
   send(child, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_machine_status', arguments: {} } });
@@ -202,6 +239,61 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   assert.equal(shotsData.entries.length, 1);
   assert.equal(shotsData.entries[0].id, '11');
   assert.equal(shotsData.entries[0].profileName, 'Turbo Bloom');
+
+  const savePromise = waitForJsonRpc(child, 8);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 8,
+    method: 'tools/call',
+    params: {
+      name: 'save_profile',
+      arguments: {
+        profile: {
+          label: 'Morning Lever',
+          type: 'pro',
+          temperature: 93,
+          phases: [{
+            name: 'Extract',
+            phase: 'brew',
+            valve: 1,
+            duration: 30,
+            pump: { target: 'pressure', pressure: 8, flow: 0 },
+          }],
+        },
+      },
+    },
+  });
+  const saveCall = await savePromise;
+  assert.equal(saveCall.error, undefined, stderr);
+  assert.notEqual(saveCall.result.isError, true);
+  assert.equal(JSON.parse(saveCall.result.content[0].text).id, 'created-1');
+
+  const badSavePromise = waitForJsonRpc(child, 9);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'tools/call',
+    params: {
+      name: 'save_profile',
+      arguments: {
+        profile: {
+          label: 'Bad Target',
+          type: 'pro',
+          temperature: 93,
+          phases: [{
+            name: 'Extract',
+            phase: 'brew',
+            valve: 1,
+            duration: 30,
+            pump: 100,
+            targets: [{ type: 'weight', operator: 'gte', value: 36 }],
+          }],
+        },
+      },
+    },
+  });
+  const badSaveCall = await badSavePromise;
+  assert.ok(badSaveCall.error || badSaveCall.result?.isError);
 
   const exited = once(child, 'exit');
   child.stdin.end();

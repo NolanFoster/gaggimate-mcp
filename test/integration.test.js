@@ -132,6 +132,7 @@ before(async () => {
       if (message.tp === 'req:profiles:list') {
         socket.send(JSON.stringify({ tp: 'res:profiles:list', rid: message.rid, profiles: [
           { id: 'profile-1', label: 'Default', utility: false },
+          { id: 'descale', label: '[Utility] Descale', utility: true },
         ] }));
       }
       if (message.tp === 'req:profiles:load') {
@@ -139,9 +140,38 @@ before(async () => {
           socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, error: 'Profile not found' }));
           return;
         }
+        if (message.id === 'descale') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+            id: 'descale', label: '[Utility] Descale', type: 'standard', temperature: 90, utility: true, phases: [],
+          } }));
+          return;
+        }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
-          id: message.id, label: 'Default', type: 'standard', temperature: 93, phases: [],
+          id: message.id, label: 'Default', type: 'standard', temperature: 93, utility: false, phases: [],
         } }));
+      }
+      if (message.tp === 'req:profiles:save') {
+        const saved = { ...message.profile, id: message.profile.id || 'generated-1' };
+        socket.send(JSON.stringify({ tp: 'res:profiles:save', rid: message.rid, profile: saved }));
+      }
+      if (message.tp === 'req:profiles:select') {
+        if (message.id === 'missing') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid, error: 'Profile not found' }));
+          return;
+        }
+        socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:favorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:favorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:unfavorite') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:unfavorite', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:reorder') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:reorder', rid: message.rid }));
+      }
+      if (message.tp === 'req:profiles:delete') {
+        socket.send(JSON.stringify({ tp: 'res:profiles:delete', rid: message.rid }));
       }
     });
   });
@@ -192,11 +222,63 @@ test('status times out with a clear error when no status frame arrives', async (
 });
 
 test('profile tools use correlated, read-only WebSocket requests and surface firmware errors', async () => {
-  assert.deepEqual(await client.listProfiles(), [{ id: 'profile-1', label: 'Default', utility: false }]);
+  assert.deepEqual(await client.listProfiles(), [
+    { id: 'profile-1', label: 'Default', utility: false },
+    { id: 'descale', label: '[Utility] Descale', utility: true },
+  ]);
   const profile = await client.getProfile('profile-1');
   assert.equal(profile.label, 'Default');
   assert.equal(profile.temperature, 93);
   await assert.rejects(() => client.getProfile('missing'), /Profile not found/);
+});
+
+test('profile write/delete methods handle create, update, organize, and protect utility profiles', async () => {
+  const newProfile = {
+    label: 'Test Lever',
+    type: 'pro',
+    description: 'Smooth decline',
+    temperature: 93,
+    dose: 18,
+    phases: [
+      {
+        name: 'Preinfusion',
+        phase: 'preinfusion',
+        valve: 1,
+        duration: 8,
+        pump: { target: 'pressure', pressure: 3, flow: 0 },
+        targets: [{ type: 'volumetric', operator: 'gte', value: 2 }],
+      },
+      {
+        name: 'Extract',
+        phase: 'brew',
+        valve: 1,
+        duration: 30,
+        transition: { type: 'ease-out', duration: 6, adaptive: true },
+        pump: { target: 'pressure', pressure: 8, flow: 0 },
+        targets: [{ type: 'ratio', operator: 'gte', value: 2 }],
+      },
+    ],
+  };
+
+  const created = await client.saveProfile(newProfile);
+  assert.equal(created.id, 'generated-1');
+  assert.equal(created.label, 'Test Lever');
+
+  const updated = await client.saveProfile({ ...newProfile, id: 'profile-1', label: 'Updated Lever' });
+  assert.equal(updated.id, 'profile-1');
+  assert.equal(updated.label, 'Updated Lever');
+
+  await assert.rejects(() => client.saveProfile({ ...newProfile, utility: true }), /Refusing to create or modify utility profile/);
+  await assert.rejects(() => client.saveProfile({ ...newProfile, id: 'descale' }), /Refusing to modify utility profile/);
+
+  assert.deepEqual(await client.selectProfile('profile-1'), { ok: true, id: 'profile-1' });
+  await assert.rejects(() => client.selectProfile('missing'), /Profile not found/);
+  assert.deepEqual(await client.favoriteProfile('profile-1'), { ok: true, id: 'profile-1' });
+  assert.deepEqual(await client.unfavoriteProfile('profile-1'), { ok: true, id: 'profile-1' });
+  assert.deepEqual(await client.reorderProfiles(['profile-1', 'descale']), { ok: true, order: ['profile-1', 'descale'] });
+
+  assert.deepEqual(await client.deleteProfile('profile-1'), { ok: true, deleted: 'profile-1' });
+  await assert.rejects(() => client.deleteProfile('descale'), /Refusing to delete utility profile/);
 });
 
 test('recent shots reads and decodes the binary shot-index format', async () => {

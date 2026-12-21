@@ -70,6 +70,53 @@ export class GaggimateClient {
     return response.profile;
   }
 
+  async saveProfile(profile) {
+    if (profile.utility === true) {
+      throw new Error('Refusing to create or modify utility profile');
+    }
+    if (profile.id) {
+      const profiles = await this.listProfiles();
+      const existing = profiles.find(entry => entry.id === profile.id);
+      if (existing?.utility === true) {
+        throw new Error(`Refusing to modify utility profile "${profile.id}"`);
+      }
+    }
+    const response = await this.request('req:profiles:save', { profile });
+    if (!response.profile || typeof response.profile !== 'object') {
+      throw new Error('GaggiMate returned no saved profile');
+    }
+    return response.profile;
+  }
+
+  async selectProfile(id) {
+    await this.request('req:profiles:select', { id });
+    return { ok: true, id };
+  }
+
+  async favoriteProfile(id) {
+    await this.request('req:profiles:favorite', { id });
+    return { ok: true, id };
+  }
+
+  async unfavoriteProfile(id) {
+    await this.request('req:profiles:unfavorite', { id });
+    return { ok: true, id };
+  }
+
+  async reorderProfiles(order) {
+    await this.request('req:profiles:reorder', { order });
+    return { ok: true, order };
+  }
+
+  async deleteProfile(id) {
+    const profile = await this.getProfile(id);
+    if (profile.utility === true) {
+      throw new Error(`Refusing to delete utility profile "${id}"`);
+    }
+    await this.request('req:profiles:delete', { id });
+    return { ok: true, deleted: id };
+  }
+
   async listRecentShots(limit = 8) {
     const response = await this.httpGet(`/api/history/recent.bin?limit=${encodeURIComponent(limit)}`);
     const parsed = parseRecentShotIndex(response);
