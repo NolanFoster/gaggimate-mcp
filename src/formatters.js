@@ -308,3 +308,135 @@ export function formatRecentShots(result) {
 
   return { text: lines.join('\n'), data: result };
 }
+
+export function formatShotAnalysis(analysis) {
+  const m = analysis.metrics;
+  const lines = [
+    `**Shot #${analysis.id} — ${analysis.profile || analysis.profileId || 'Unknown profile'}**`,
+    `${fmtTimestamp(analysis.timestamp)} | ${fmtDuration(analysis.durationMs)} | exit: ${analysis.finalExitReasonLabel}`,
+    '',
+    'Summary metrics:',
+  ];
+  if (analysis.volumeMl !== null) {
+    const ratio = analysis.brewRatio !== null ? ` (1:${analysis.brewRatio})` : '';
+    lines.push(`- Yield: ${analysis.volumeMl} g${ratio}`);
+  }
+  if (analysis.timeToFirstDropMs !== null) {
+    lines.push(`- First drop: ${fmtDuration(analysis.timeToFirstDropMs)}`);
+  }
+  if (m.avgTempC !== null) {
+    lines.push(`- Temperature: avg ${m.avgTempC} °C (range ${m.minTempC}–${m.maxTempC} °C)`);
+  }
+  if (m.peakPressureBar !== null) {
+    lines.push(`- Pressure: peak ${m.peakPressureBar} bar, avg ${m.avgPressureBar} bar`);
+  }
+  if (m.peakFlowMlPerSecond !== null) {
+    lines.push(`- Flow: peak ${m.peakFlowMlPerSecond} ml/s, avg ${m.avgFlowMlPerSecond} ml/s`);
+  }
+
+  if (analysis.phaseSummaries.length > 0) {
+    lines.push('', 'Phases:');
+    for (const p of analysis.phaseSummaries) {
+      const details = [fmtDuration(p.durationMs)];
+      if (p.peakPressureBar !== null) details.push(`peak ${p.peakPressureBar} bar`);
+      if (p.avgFlowMlPerSecond !== null) details.push(`avg ${p.avgFlowMlPerSecond} ml/s`);
+      if (p.avgTempC !== null) details.push(`${p.avgTempC} °C`);
+      lines.push(`- **${p.phaseName}**: ${details.join(', ')}`);
+    }
+  }
+
+  if (analysis.observations.length > 0) {
+    lines.push('', 'Observations:');
+    for (const obs of analysis.observations) {
+      lines.push(`- ${obs}`);
+    }
+  }
+
+  if (analysis.notes) {
+    lines.push('', 'Tasting notes:');
+    const n = analysis.notes;
+    if (n.beanType) lines.push(`- Bean: ${n.beanType}`);
+    if (n.grindSetting) lines.push(`- Grind: ${n.grindSetting}`);
+    if (n.doseIn || n.doseOut || n.ratio) {
+      lines.push(`- Recipe: ${n.doseIn || '?'} g in → ${n.doseOut || '?'} g out${n.ratio ? ` (1:${n.ratio})` : ''}`);
+    }
+    if (n.rating) lines.push(`- Rating: ${n.rating}/5`);
+    if (n.balanceTaste) lines.push(`- Balance: ${n.balanceTaste}`);
+    if (n.notes) lines.push(`- Notes: ${n.notes}`);
+  }
+
+  if (Array.isArray(analysis.curve) && analysis.curve.length > 0) {
+    lines.push(
+      '',
+      `Curve (${analysis.curve.length} of ${analysis.sampleCount} samples${analysis.downsampled ? ', downsampled' : ''}):`,
+      '| t (s) | Phase | Temp (°C) | Bar | Flow (ml/s) | Weight (g) |',
+      '| --- | --- | --- | --- | --- | --- |',
+    );
+    for (const pt of analysis.curve) {
+      lines.push(
+        `| ${(pt.tMs / 1000).toFixed(1)} | ${pt.phase ?? '—'} | ${pt.tempC ?? '—'} | ${pt.pressureBar ?? '—'} | ${pt.flowMlPerSecond ?? '—'} | ${pt.weightG ?? '—'} |`,
+      );
+    }
+  }
+
+  return { text: lines.join('\n'), data: analysis };
+}
+
+export function formatShotNotesSaved(result) {
+  const n = result.notes;
+  const parts = [];
+  if (n.rating !== undefined) parts.push(`rating ${n.rating}/5`);
+  if (n.balanceTaste) parts.push(n.balanceTaste);
+  if (n.beanType) parts.push(n.beanType);
+  if (n.doseIn || n.doseOut) {
+    parts.push(`${n.doseIn || '?'}g→${n.doseOut || '?'}g${n.ratio ? ` (1:${n.ratio})` : ''}`);
+  }
+  if (n.grindSetting) parts.push(`grind ${n.grindSetting}`);
+  const summary = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+  const text = `Saved tasting notes for shot #${result.id}${summary}.${n.notes ? `\n> ${n.notes}` : ''}`;
+  return { text, data: result };
+}
+
+export function formatShotSearch(result) {
+  const entries = Array.isArray(result.entries) ? result.entries : [];
+  if (entries.length === 0) {
+    return { text: 'No shots matched the search criteria.', data: result };
+  }
+
+  const avgOf = selector => {
+    const vals = entries.map(selector).filter(v => typeof v === 'number' && Number.isFinite(v));
+    if (vals.length === 0) return null;
+    return Number((vals.reduce((s, v) => s + v, 0) / vals.length).toFixed(2));
+  };
+
+  const aggregates = result.aggregates ?? {
+    avgDurationMs: avgOf(e => e.durationMs),
+    avgVolumeMl: avgOf(e => e.volumeMl),
+    avgPeakPressureBar: avgOf(e => e.maximumPressureBar),
+    avgTemperatureC: avgOf(e => e.averageTemperatureC),
+  };
+
+  const data = { ...result, aggregates };
+  const summaryParts = [];
+  if (aggregates.avgDurationMs !== null) summaryParts.push(`avg ${fmtDuration(aggregates.avgDurationMs)}`);
+  if (aggregates.avgVolumeMl !== null) summaryParts.push(`${Number(aggregates.avgVolumeMl.toFixed(1))} g yield`);
+  if (aggregates.avgPeakPressureBar !== null) summaryParts.push(`${Number(aggregates.avgPeakPressureBar.toFixed(1))} bar peak`);
+  if (aggregates.avgTemperatureC !== null) summaryParts.push(`${Number(aggregates.avgTemperatureC.toFixed(1))} °C`);
+
+  const lines = [
+    `**Shot Search (${entries.length} shown of ${result.totalMatched} matched)**`,
+  ];
+  if (summaryParts.length > 0) lines.push(`Averages: ${summaryParts.join(' | ')}`);
+  lines.push(
+    '',
+    '| ID | Time | Profile | Duration | Yield | Avg Temp | Peak Bar | Avg Flow | Rating |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+  );
+  for (const s of entries) {
+    lines.push(
+      `| #${s.id} | ${fmtTimestamp(s.timestamp)} | ${s.profileName || s.profileId || '—'} | ${fmtDuration(s.durationMs)} | ${s.volumeMl !== null ? `${s.volumeMl} g` : '—'} | ${s.averageTemperatureC !== null ? `${s.averageTemperatureC} °C` : '—'} | ${s.maximumPressureBar !== null ? `${s.maximumPressureBar} bar` : '—'} | ${s.averageFlowMlPerSecond !== null ? `${s.averageFlowMlPerSecond} ml/s` : '—'} | ${s.rating !== null ? `${s.rating}/5` : '—'} |`,
+    );
+  }
+
+  return { text: lines.join('\n'), data };
+}

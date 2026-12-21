@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { parseRecentShotIndex } from './shot-index.js';
+import { parseBinaryShot } from './shot-log.js';
+import { normalizeShotId, padShotId, sanitizeExistingNotes } from './shot-notes-schema.js';
 
 export const MAX_RESPONSE_BYTES = 64 * 1024;
+export const MAX_SHOT_LOG_BYTES = 256 * 1024;
+export const MAX_SHOT_INDEX_BYTES = 512 * 1024;
 const STATUS_COLLECT_WINDOW_MS = 250;
 
 function mergeStatusFrame(target, frame) {
@@ -175,6 +179,56 @@ export class GaggimateClient {
     };
   }
 
+  async listAllShots() {
+    const response = await this.httpGet('/api/history/index.bin', MAX_SHOT_INDEX_BYTES);
+    return parseRecentShotIndex(response);
+  }
+
+  async getLatestShotId() {
+    const recent = await this.listRecentShots(1);
+    if (!recent.entries || recent.entries.length === 0) {
+      throw new Error('No shots recorded on GaggiMate yet');
+    }
+    return recent.entries[0].id;
+  }
+
+  async getShotLog(id) {
+    const normalized = normalizeShotId(id);
+    const padded = padShotId(id);
+    const response = await this.httpGet(`/api/history/${padded}.slog`, MAX_SHOT_LOG_BYTES);
+    return parseBinaryShot(response, normalized);
+  }
+
+  async getShotNotes(id) {
+    const normalized = normalizeShotId(id);
+    const response = await this.request('req:history:notes:get', { id: normalized });
+    return response.notes && typeof response.notes === 'object' ? response.notes : null;
+  }
+
+  async saveShotNotes(id, updates, { merge = true } = {}) {
+    const normalized = normalizeShotId(id);
+    const existing = merge ? sanitizeExistingNotes(await this.getShotNotes(normalized)) : {};
+    const filteredUpdates = {};
+    for (const [key, value] of Object.entries(updates)) {
+      if (value !== undefined) filteredUpdates[key] = value;
+    }
+
+    const finalNotes = { id: normalized, ...existing, ...filteredUpdates };
+    const doseIn = finalNotes.doseIn ? Number(finalNotes.doseIn) : NaN;
+    const doseOut = finalNotes.doseOut ? Number(finalNotes.doseOut) : NaN;
+    const doseChanged = filteredUpdates.doseIn !== undefined || filteredUpdates.doseOut !== undefined;
+    if (filteredUpdates.ratio === undefined) {
+      if (Number.isFinite(doseIn) && doseIn > 0 && Number.isFinite(doseOut) && doseOut > 0) {
+        finalNotes.ratio = (doseOut / doseIn).toFixed(2);
+      } else if (doseChanged) {
+        delete finalNotes.ratio;
+      }
+    }
+
+    await this.request('req:history:notes:save', { id: normalized, notes: finalNotes });
+    return { ok: true, id: normalized, notes: finalNotes };
+  }
+
   async request(type, payload = {}) {
     const rid = randomUUID();
     const expectedType = `res:${type.slice(4)}`;
@@ -257,8 +311,9 @@ export class GaggimateClient {
     });
   }
 
-  async httpGet(path) {
+  async httpGet(path, maxBytes = MAX_RESPONSE_BYTES) {
     const url = new URL(path, this.baseUrl);
+    const limitLabel = `${Math.round(maxBytes / 1024)} KiB`;
     const response = await fetch(url, {
       method: 'GET',
       redirect: 'error',
@@ -273,16 +328,16 @@ export class GaggimateClient {
     const contentLengthHeader = response.headers.get('content-length');
     if (contentLengthHeader !== null) {
       const contentLength = Number(contentLengthHeader);
-      if (Number.isFinite(contentLength) && contentLength > MAX_RESPONSE_BYTES) {
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
         await response.body?.cancel().catch(() => {});
-        throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+        throw new Error(`GaggiMate response exceeded the ${limitLabel} safety limit`);
       }
     }
 
     if (!response.body) {
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength > MAX_RESPONSE_BYTES) {
-        throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+      if (bytes.byteLength > maxBytes) {
+        throw new Error(`GaggiMate response exceeded the ${limitLabel} safety limit`);
       }
       return bytes;
     }
@@ -296,9 +351,9 @@ export class GaggimateClient {
         if (done) break;
         if (!value || value.byteLength === 0) continue;
         totalBytes += value.byteLength;
-        if (totalBytes > MAX_RESPONSE_BYTES) {
+        if (totalBytes > maxBytes) {
           await reader.cancel().catch(() => {});
-          throw new Error('GaggiMate response exceeded the 64 KiB safety limit');
+          throw new Error(`GaggiMate response exceeded the ${limitLabel} safety limit`);
         }
         chunks.push(value);
       }

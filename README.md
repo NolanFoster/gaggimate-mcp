@@ -101,6 +101,11 @@ Read-only:
 - `list_profiles`: brew and utility profiles grouped for quick selection.
 - `get_profile`: plain-English phase-by-phase recipe view for one profile.
 - `list_recent_shots`: scannable Markdown table of recent shot summaries (up to 50 entries).
+- `analyze_shot`: full shot diagnosis from `.slog` telemetry + notes (defaults to latest shot; metrics, phase breakdown, observations, and optional downsampled curve).
+- `search_shots`: filter full shot history (`index.bin`) by profile, rating, date, or completion with aggregate averages.
+
+Tasting notes:
+- `log_shot_notes`: merge or replace bean info, dose/yield (auto-computes brew ratio), grind setting, taste balance, rating, and tasting notes for a shot (defaults to latest shot).
 
 Profile management (validated strictly against the GaggiMate profile schema; utility profiles are protected):
 - `upsert_profile`: create a new profile, patch an existing profile (`id` + `changes`), or clone and tweak a base profile (`cloneFromId` + `changes`), with optional `select` and `favorite` flags in one call.

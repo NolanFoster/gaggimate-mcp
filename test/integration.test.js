@@ -54,12 +54,63 @@ function shotIndexFixture() {
   return buffer;
 }
 
+function shotLogFixture(id = 3) {
+  const headerSize = 512;
+  const sampleSize = 28;
+  const sampleCount = 4;
+  const buf = Buffer.alloc(headerSize + sampleCount * sampleSize);
+  buf.writeUInt32LE(0x544f4853, 0);
+  buf.writeUInt8(8, 4);
+  buf.writeUInt8(sampleSize, 5);
+  buf.writeUInt16LE(headerSize, 6);
+  buf.writeUInt16LE(250, 8);
+  buf.writeUInt32LE(0x1fff, 12);
+  buf.writeUInt32LE(sampleCount, 16);
+  buf.writeUInt32LE(30_250, 20);
+  buf.writeUInt32LE(1_700_000_002, 24);
+  putCString(buf, 28, 32, 'profile-1');
+  putCString(buf, 60, 48, 'Ethiopia Guji');
+  buf.writeUInt16LE(364, 108);
+  buf.writeUInt16LE(0, 110);
+  buf.writeUInt8(0, 112);
+  buf.writeUInt8(9, 113);
+  putCString(buf, 114, 25, 'Brew');
+  buf.writeUInt8(1, 110 + 12 * 29);
+  buf.writeUInt8(9, 110 + 12 * 29 + 1);
+  for (let i = 0; i < sampleCount; i += 1) {
+    let off = headerSize + i * sampleSize;
+    buf.writeUInt32LE(i * 10_000, off); off += 4;
+    buf.writeUInt16LE(930, off); off += 2;
+    buf.writeUInt16LE(925, off); off += 2;
+    buf.writeUInt16LE(90, off); off += 2;
+    buf.writeUInt16LE(i === 2 ? 91 : 85, off); off += 2;
+    buf.writeInt16LE(210, off); off += 2;
+    buf.writeInt16LE(200, off); off += 2;
+    buf.writeInt16LE(200, off); off += 2;
+    buf.writeInt16LE(i >= 1 ? 180 : 0, off); off += 2;
+    buf.writeUInt16LE(i >= 1 ? 120 * i : 0, off); off += 2;
+    buf.writeUInt16LE(i >= 1 ? 120 * i : 0, off); off += 2;
+    buf.writeUInt16LE(300, off); off += 2;
+    buf.writeUInt16LE(0x0104, off);
+  }
+  return buf;
+}
+
+const storedNotes = new Map([
+  ['3', { id: '3', rating: 4, beanType: 'Ethiopia Guji', doseIn: '18.0', unknownField: 'ignored' }],
+]);
+
 before(async () => {
   server = http.createServer((request, response) => {
     httpRequests.push({ method: request.method, url: request.url });
-    if (request.url?.startsWith('/api/history/recent.bin')) {
+    if (request.url?.startsWith('/api/history/recent.bin') || request.url === '/api/history/index.bin') {
       response.writeHead(200, { 'content-type': 'application/octet-stream' });
       response.end(shotIndexFixture());
+      return;
+    }
+    if (request.url === '/api/history/000003.slog') {
+      response.writeHead(200, { 'content-type': 'application/octet-stream' });
+      response.end(shotLogFixture(3));
       return;
     }
     if (request.url === '/oversized-content-length') {
@@ -212,6 +263,17 @@ before(async () => {
       }
       if (message.tp === 'req:profiles:delete') {
         socket.send(JSON.stringify({ tp: 'res:profiles:delete', rid: message.rid }));
+      }
+      if (message.tp === 'req:history:notes:get') {
+        socket.send(JSON.stringify({
+          tp: 'res:history:notes:get',
+          rid: message.rid,
+          notes: storedNotes.get(String(message.id)) ?? null,
+        }));
+      }
+      if (message.tp === 'req:history:notes:save') {
+        storedNotes.set(String(message.id), message.notes);
+        socket.send(JSON.stringify({ tp: 'res:history:notes:save', rid: message.rid, msg: 'Ok' }));
       }
     });
   });
@@ -424,6 +486,30 @@ test('timeout configuration is bounded', () => {
   assert.equal(parseTimeout('1000'), 1000);
   assert.throws(() => parseTimeout('999'), /between 1000 and 30000/);
   assert.throws(() => parseTimeout('30001'), /between 1000 and 30000/);
+});
+
+test('shot log, notes merge/replace/auto-ratio, and full index methods work end-to-end', async () => {
+  assert.equal(await client.getLatestShotId(), '3');
+  const all = await client.listAllShots();
+  assert.equal(all.entries.length, 2);
+
+  const slog = await client.getShotLog('000003');
+  assert.equal(slog.id, '3');
+  assert.equal(slog.profile, 'Ethiopia Guji');
+  assert.equal(slog.samples.length, 4);
+
+  const merged = await client.saveShotNotes('3', { doseOut: '36.9', balanceTaste: 'balanced' }, { merge: true });
+  assert.equal(merged.notes.beanType, 'Ethiopia Guji');
+  assert.equal(merged.notes.doseIn, '18.0');
+  assert.equal(merged.notes.ratio, '2.05');
+  assert.equal('unknownField' in merged.notes, false);
+
+  const clearedDose = await client.saveShotNotes('3', { doseOut: '' }, { merge: true });
+  assert.equal('ratio' in clearedDose.notes, false);
+
+  const replaced = await client.saveShotNotes('3', { rating: 5, notes: 'Clean finish' }, { merge: false });
+  assert.equal(replaced.notes.rating, 5);
+  assert.equal(replaced.notes.beanType, undefined);
 });
 
 test('formatMachineStatus preserves live volumetric weight and process progress', () => {
