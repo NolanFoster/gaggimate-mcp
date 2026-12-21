@@ -7,6 +7,7 @@ import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
 import { profileInputSchema } from '../src/profile-schema.js';
+import { formatMachineStatus } from '../src/formatters.js';
 
 let server;
 let wsServer;
@@ -423,4 +424,28 @@ test('timeout configuration is bounded', () => {
   assert.equal(parseTimeout('1000'), 1000);
   assert.throws(() => parseTimeout('999'), /between 1000 and 30000/);
   assert.throws(() => parseTimeout('30001'), /between 1000 and 30000/);
+});
+
+test('formatMachineStatus preserves live volumetric weight and process progress', () => {
+  const formatted = formatMachineStatus({
+    tp: 'evt:status',
+    sys: { s: 'ready', m: '', c: 0 },
+    m: 1,
+    p: 'Adaptive v2',
+    puid: 'adapt',
+    ct: 93.1,
+    tt: 93,
+    pr: 8.5,
+    pt: 8.5,
+    fl: 2.1,
+    cw: 24.3,
+    wl: 75,
+    process: { a: 1, s: 'brew', l: 'Extraction', e: 18500, tt: 'volumetric', pt: 36, pp: 24.1 },
+  });
+  assert.equal(formatted.data.weightGrams, 24.3);
+  assert.equal(formatted.data.process.targetType, 'volumetric');
+  assert.equal(formatted.data.process.phaseTarget, 36);
+  assert.equal(formatted.data.process.phaseProgress, 24.1);
+  assert.match(formatted.text, /Scale weight: 24\.3 g/);
+  assert.match(formatted.text, /yield 24\.1 \/ 36 g/);
 });

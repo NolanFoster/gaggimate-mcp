@@ -59,6 +59,7 @@ export function formatMachineStatus(raw) {
   const pressureBar = typeof raw.pr === 'number' ? Number(raw.pr.toFixed(2)) : null;
   const targetPressureBar = typeof raw.pt === 'number' ? Number(raw.pt.toFixed(2)) : null;
   const flowMlPerSecond = typeof raw.fl === 'number' ? Number(raw.fl.toFixed(2)) : null;
+  const weightGrams = typeof raw.cw === 'number' ? Number(raw.cw.toFixed(1)) : null;
   const waterLevelPercent = typeof raw.wl === 'number' ? raw.wl : null;
   const scaleSource = raw.scaleSource ?? null;
   const link = raw.lnk ?? null;
@@ -80,6 +81,9 @@ export function formatMachineStatus(raw) {
       stage: raw.process.s ?? null,
       label: raw.process.l ?? null,
       elapsedMs: typeof raw.process.e === 'number' ? raw.process.e : null,
+      targetType: raw.process.tt ?? null,
+      phaseTarget: typeof raw.process.pt === 'number' ? raw.process.pt : null,
+      phaseProgress: typeof raw.process.pp === 'number' ? raw.process.pp : null,
     }
     : null;
 
@@ -94,6 +98,7 @@ export function formatMachineStatus(raw) {
     pressureBar,
     targetPressureBar,
     flowMlPerSecond,
+    weightGrams,
     waterLevelPercent,
     scale: {
       source: scaleSource,
@@ -122,6 +127,7 @@ export function formatMachineStatus(raw) {
     lines.push(`- Pressure: ${fmtNum(pressureBar, 2)} bar${targetSuffix}`);
   }
   if (flowMlPerSecond !== null) lines.push(`- Flow: ${fmtNum(flowMlPerSecond, 2)} ml/s`);
+  if (weightGrams !== null) lines.push(`- Scale weight: ${fmtNum(weightGrams, 1)} g`);
   if (waterLevelPercent !== null) lines.push(`- Water tank: ${waterLevelPercent}%`);
   if (scaleSource) {
     const battery = data.scale.batteryPercent !== null ? `, battery ${data.scale.batteryPercent}%` : '';
@@ -135,6 +141,13 @@ export function formatMachineStatus(raw) {
     const parts = [activeProcess.label || activeProcess.stage].filter(Boolean);
     if (activeProcess.elapsedMs !== null && activeProcess.elapsedMs > 0) {
       parts.push(fmtDuration(activeProcess.elapsedMs));
+    }
+    if (activeProcess.phaseProgress !== null && activeProcess.phaseTarget !== null) {
+      if (activeProcess.targetType === 'volumetric') {
+        parts.push(`yield ${fmtNum(activeProcess.phaseProgress, 1)} / ${fmtNum(activeProcess.phaseTarget, 1)} g`);
+      } else if (activeProcess.targetType === 'time') {
+        parts.push(`phase ${fmtDuration(activeProcess.phaseProgress)} / ${fmtDuration(activeProcess.phaseTarget)}`);
+      }
     }
     if (parts.length) lines.push(`- ${statusLabel}: ${parts.join(', ')}`);
   }
