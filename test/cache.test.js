@@ -75,6 +75,11 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     await reloaded.setShotNotes('3', { id: '3', notes: 'No rating now' });
     assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
     assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 40);
+
+    // Authoritative empty recent-shot refresh clears cached shots and latestShotId.
+    await reloaded.setRecentShots({ version: 2, entries: [] });
+    assert.deepEqual(reloaded.getRecentShots().data.entries, []);
+    assert.equal(reloaded.getLatestShotId(), null);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

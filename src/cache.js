@@ -200,6 +200,15 @@ export function createSnapshotCache(cacheDir) {
     getRecentShots: () => state.recentShots,
     setRecentShots(result) {
       const incoming = Array.isArray(result?.entries) ? result.entries : [];
+      if (incoming.length === 0) {
+        state.recentShots = {
+          data: { version: result?.version ?? 1, entries: [] },
+          cachedAt: nowIso(),
+        };
+        state.allShots = null;
+        state.latestShotId = null;
+        return persist();
+      }
       const mergedMap = new Map();
       if (Array.isArray(state.recentShots?.data?.entries)) {
         for (const entry of state.recentShots.data.entries) {
@@ -216,17 +225,22 @@ export function createSnapshotCache(cacheDir) {
         data: { version: result.version, entries: merged },
         cachedAt: nowIso(),
       };
-      if (merged[0]?.id !== undefined) {
-        state.latestShotId = String(merged[0].id);
-      }
+      state.latestShotId = String(merged[0].id);
       return persist();
     },
 
     getAllShots: () => state.allShots,
     setAllShots(result) {
       state.allShots = { data: result, cachedAt: nowIso() };
-      if (result?.entries?.[0]?.id !== undefined) {
-        state.latestShotId = String(result.entries[0].id);
+      const entries = Array.isArray(result?.entries) ? result.entries : [];
+      if (entries.length === 0) {
+        state.recentShots = {
+          data: { version: result?.version ?? 1, entries: [] },
+          cachedAt: nowIso(),
+        };
+        state.latestShotId = null;
+      } else {
+        state.latestShotId = String(entries[0].id);
       }
       return persist();
     },
