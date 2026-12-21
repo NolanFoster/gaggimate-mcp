@@ -76,6 +76,16 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
     assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 40);
 
+    // Successful null notes response clears hasNotes, rating, and restores recorded yield.
+    await reloaded.setShotNotes('3', { id: '3', rating: 4, doseOut: '45.0' });
+    assert.equal(reloaded.getRecentShots().data.entries[0].hasNotes, true);
+    assert.equal(reloaded.getRecentShots().data.entries[0].rating, 4);
+    assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 45);
+    await reloaded.setShotNotes('3', null);
+    assert.equal(reloaded.getRecentShots().data.entries[0].hasNotes, false);
+    assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
+    assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 40);
+
     // Authoritative empty recent-shot refresh clears cached shots and latestShotId.
     await reloaded.setRecentShots({ version: 2, entries: [] });
     assert.deepEqual(reloaded.getRecentShots().data.entries, []);

@@ -115,6 +115,20 @@ export function createSnapshotCache(cacheDir) {
     const key = String(id);
     const target = indexEntry.data.entries.find(e => String(e.id) === key);
     if (!target) return;
+
+    if (!notes || typeof notes !== 'object') {
+      target.hasNotes = false;
+      target.rating = null;
+      if (Object.prototype.hasOwnProperty.call(state.recordedVolumesById, key)) {
+        target.volumeMl = state.recordedVolumesById[key];
+      } else if (state.shotLogsById[key]?.data?.volume !== undefined) {
+        const logVol = state.shotLogsById[key].data.volume;
+        target.volumeMl = typeof logVol === 'number' ? Number(logVol.toFixed(1)) : logVol;
+      }
+      indexEntry.cachedAt = nowIso();
+      return;
+    }
+
     target.hasNotes = true;
     target.rating = typeof notes.rating === 'number' && notes.rating > 0 ? notes.rating : null;
 
@@ -259,10 +273,8 @@ export function createSnapshotCache(cacheDir) {
     setShotNotes(id, notes) {
       const key = String(id);
       setBounded(state, state.shotNotesById, key, notes, nowIso(), MAX_SHOT_NOTES_BY_ID);
-      if (notes && typeof notes === 'object') {
-        updateShotIndexEntry(state.recentShots, key, notes);
-        updateShotIndexEntry(state.allShots, key, notes);
-      }
+      updateShotIndexEntry(state.recentShots, key, notes);
+      updateShotIndexEntry(state.allShots, key, notes);
       return persist();
     },
 
