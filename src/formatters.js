@@ -223,8 +223,16 @@ export function formatProfile(profile, headingPrefix = '') {
       const tempOverride = typeof phase.temperature === 'number' && phase.temperature > 0
         ? `, ${phase.temperature} °C`
         : '';
+      const rampUnit = phase.transition?.target === 'volumetric'
+        ? ' g'
+        : phase.transition?.target === 'pumped'
+          ? ' ml'
+          : 's';
+      const rampTarget = phase.transition?.target && phase.transition.target !== 'time'
+        ? `${phase.transition.target}, `
+        : '';
       const ramp = phase.transition && phase.transition.type !== 'instant' && phase.transition.duration > 0
-        ? `; ramp ${phase.transition.type} ${phase.transition.duration}s${phase.transition.adaptive ? ' (adaptive)' : ''}`
+        ? `; ramp ${phase.transition.type} ${phase.transition.duration}${rampUnit} (${rampTarget}${phase.transition.adaptive ? 'adaptive' : 'from setpoint'})`
         : '';
       const targets = Array.isArray(phase.targets) && phase.targets.length > 0
         ? ` — stop at ${phase.targets.map(describeTarget).join(' OR ')}`

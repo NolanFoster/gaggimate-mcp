@@ -162,6 +162,8 @@ before(async () => {
             phase: 'brew',
             valve: 1,
             duration: 30,
+            temperature: 0,
+            transition: { type: 'ease-out', target: 'volumetric', duration: 5, adaptive: true },
             pump: { target: 'pressure', pressure: 9, flow: 0 },
           }],
         } }));
@@ -303,6 +305,7 @@ test('profile write/delete methods handle create, update, organize, and protect 
   assert.equal(patched.action, 'updated');
   assert.equal(patched.profile.temperature, 94.5);
   assert.equal(patched.profile.phases.length, 1);
+  assert.equal(patched.profile.phases[0].transition.target, 'volumetric');
   assert.equal(patched.selected, true);
   assert.equal(patched.favorited, true);
   assert.equal('favorite' in patched.profile, false);
@@ -317,6 +320,7 @@ test('profile write/delete methods handle create, update, organize, and protect 
   assert.equal(cloned.profile.id, 'generated-1');
   assert.equal(cloned.profile.label, 'Default (Copy)');
   assert.equal(cloned.profile.temperature, 91);
+  assert.equal(cloned.profile.phases[0].transition.target, 'volumetric');
 
   const roundTrip = await client.upsertProfile(
     {

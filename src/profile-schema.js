@@ -4,6 +4,7 @@ export const profileIdSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$
 
 const transitionSchema = z.object({
   type: z.enum(['instant', 'linear', 'ease-in', 'ease-out', 'ease-in-out']),
+  target: z.enum(['time', 'volumetric', 'pumped']).optional(),
   duration: z.number().min(0).max(300),
   adaptive: z.boolean(),
 }).strict();
