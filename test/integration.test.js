@@ -6,6 +6,7 @@ import { WebSocketServer } from 'ws';
 import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
+import { profileInputSchema } from '../src/profile-schema.js';
 
 let server;
 let wsServer;
@@ -147,7 +148,22 @@ before(async () => {
           return;
         }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
-          id: message.id, label: 'Default', type: 'standard', temperature: 93, utility: false, phases: [],
+          id: message.id,
+          label: 'Default',
+          type: 'standard',
+          description: 'Base profile',
+          temperature: 93,
+          dose: 0,
+          utility: false,
+          favorite: true,
+          selected: true,
+          phases: [{
+            name: 'Extract',
+            phase: 'brew',
+            valve: 1,
+            duration: 30,
+            pump: { target: 'pressure', pressure: 9, flow: 0 },
+          }],
         } }));
       }
       if (message.tp === 'req:profiles:save') {
@@ -279,6 +295,50 @@ test('profile write/delete methods handle create, update, organize, and protect 
 
   assert.deepEqual(await client.deleteProfile('profile-1'), { ok: true, deleted: 'profile-1' });
   await assert.rejects(() => client.deleteProfile('descale'), /Refusing to delete utility profile/);
+
+  const patched = await client.upsertProfile(
+    { id: 'profile-1', changes: { temperature: 94.5 }, select: true, favorite: true },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(patched.action, 'updated');
+  assert.equal(patched.profile.temperature, 94.5);
+  assert.equal(patched.profile.phases.length, 1);
+  assert.equal(patched.selected, true);
+  assert.equal(patched.favorited, true);
+  assert.equal('favorite' in patched.profile, false);
+  assert.equal('selected' in patched.profile, false);
+  assert.equal('dose' in patched.profile, false);
+
+  const cloned = await client.upsertProfile(
+    { cloneFromId: 'profile-1', changes: { temperature: 91 } },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(cloned.action, 'cloned');
+  assert.equal(cloned.profile.id, 'generated-1');
+  assert.equal(cloned.profile.label, 'Default (Copy)');
+  assert.equal(cloned.profile.temperature, 91);
+
+  const roundTrip = await client.upsertProfile(
+    {
+      profile: {
+        ...newProfile,
+        id: 'profile-1',
+        dose: 0,
+        favorite: true,
+        selected: false,
+      },
+    },
+    candidate => profileInputSchema.parse(candidate),
+  );
+  assert.equal(roundTrip.action, 'updated');
+  assert.equal('favorite' in roundTrip.profile, false);
+  assert.equal('selected' in roundTrip.profile, false);
+  assert.equal('dose' in roundTrip.profile, false);
+
+  await assert.rejects(
+    () => client.upsertProfile({ cloneFromId: 'descale' }, candidate => candidate),
+    /Refusing to clone utility profile/,
+  );
 });
 
 test('recent shots reads and decodes the binary shot-index format', async () => {

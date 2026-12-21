@@ -94,18 +94,18 @@ MCP client configuration:
 
 ## Tools
 
-Read-only:
-- `get_machine_status`: merges partial `evt:status` WebSocket frames into a current status snapshot.
-- `list_profiles`: retrieves profile IDs, labels, and utility flags using `req:profiles:list` with `minimal: true`.
-- `get_profile`: retrieves one profile through `req:profiles:load`.
-- `list_recent_shots`: parses the device's binary `recent.bin` shot index and returns metadata only (up to 50 entries). It does not read raw shot log files or tasting notes.
+All tools return concise, LLM-friendly Markdown in `content[0].text` alongside semantic `structuredContent` for programmatic clients.
 
-Profile management (writes validate against the GaggiMate profile schema and block utility profiles):
-- `save_profile`: creates a new brew profile (omit `id`) or updates an existing non-utility profile (`id` set) via `req:profiles:save`.
-- `select_profile`: switches the active brew profile via `req:profiles:select`.
-- `favorite_profile` / `unfavorite_profile`: updates touchscreen favorites via `req:profiles:favorite` / `req:profiles:unfavorite`.
-- `reorder_profiles`: sets display order via `req:profiles:reorder`.
-- `delete_profile` (`destructiveHint: true`): deletes a non-utility profile via `req:profiles:delete`.
+Read-only:
+- `get_machine_status`: decoded machine state, active profile, live telemetry (with units), water level, scale info, and active warnings.
+- `list_profiles`: brew and utility profiles grouped for quick selection.
+- `get_profile`: plain-English phase-by-phase recipe view for one profile.
+- `list_recent_shots`: scannable Markdown table of recent shot summaries (up to 50 entries).
+
+Profile management (validated strictly against the GaggiMate profile schema; utility profiles are protected):
+- `upsert_profile`: create a new profile, patch an existing profile (`id` + `changes`), or clone and tweak a base profile (`cloneFromId` + `changes`), with optional `select` and `favorite` flags in one call.
+- `manage_profile`: `select`, `favorite`, `unfavorite`, or `reorder` profiles.
+- `delete_profile` (`destructiveHint: true`): deletes a non-utility profile.
 
 ## Configuration
 

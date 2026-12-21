@@ -233,7 +233,7 @@ test('healthz, routing, and HTTP methods behave correctly', async () => {
   });
   assert.equal(aliasPath.status, 200);
   const aliasJson = await aliasPath.json();
-  assert.equal(aliasJson.result.tools.length, 10);
+  assert.equal(aliasJson.result.tools.length, 7);
 });
 
 test('invalid JSON returns 400 JSON-RPC parse error', async () => {
@@ -270,22 +270,20 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
   assert.equal(toolsRes.json.error, undefined, mcpStderr);
   assert.deepEqual(toolsRes.json.result.tools.map(t => t.name).sort(), [
     'delete_profile',
-    'favorite_profile',
     'get_machine_status',
     'get_profile',
     'list_profiles',
     'list_recent_shots',
-    'reorder_profiles',
-    'save_profile',
-    'select_profile',
-    'unfavorite_profile',
+    'manage_profile',
+    'upsert_profile',
   ]);
   const byName = Object.fromEntries(toolsRes.json.result.tools.map(t => [t.name, t]));
   for (const name of ['get_machine_status', 'get_profile', 'list_profiles', 'list_recent_shots']) {
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }
-  assert.equal(byName.save_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.upsert_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.manage_profile.annotations?.idempotentHint, true);
   assert.equal(byName.delete_profile.annotations?.destructiveHint, true);
 
   const statusRes = await mcpPost({
@@ -296,9 +294,9 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
   });
   assert.equal(statusRes.status, 200);
   assert.notEqual(statusRes.json.result?.isError, true);
-  const statusData = JSON.parse(statusRes.json.result.content[0].text);
-  assert.equal(statusData.sys.s, 'ready');
-  assert.equal(statusData.ct, 93.2);
+  assert.match(statusRes.json.result.content[0].text, /GaggiMate Status: ready/);
+  assert.equal(statusRes.json.result.structuredContent.state, 'ready');
+  assert.equal(statusRes.json.result.structuredContent.temperatureC, 93.2);
 
   const listProfilesRes = await mcpPost({
     jsonrpc: '2.0',
@@ -307,7 +305,7 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
     params: { name: 'list_profiles', arguments: {} },
   });
   assert.equal(listProfilesRes.status, 200);
-  assert.deepEqual(JSON.parse(listProfilesRes.json.result.content[0].text), [
+  assert.deepEqual(listProfilesRes.json.result.structuredContent.brewProfiles, [
     { id: 'profile-1', label: 'Default', utility: false },
   ]);
 
@@ -318,7 +316,7 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
     params: { name: 'get_profile', arguments: { id: 'profile-1' } },
   });
   assert.equal(getProfileRes.status, 200);
-  assert.equal(JSON.parse(getProfileRes.json.result.content[0].text).temperature, 93);
+  assert.equal(getProfileRes.json.result.structuredContent.temperature, 93);
 
   const invalidProfileRes = await mcpPost({
     jsonrpc: '2.0',
@@ -335,11 +333,10 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
     params: { name: 'list_recent_shots', arguments: { limit: 1 } },
   });
   assert.equal(shotsRes.status, 200);
-  const shotsData = JSON.parse(shotsRes.json.result.content[0].text);
-  assert.equal(shotsData.version, 1);
-  assert.equal(shotsData.entries.length, 1);
-  assert.equal(shotsData.entries[0].id, '11');
-  assert.equal(shotsData.entries[0].profileName, 'Turbo Bloom');
+  assert.match(shotsRes.json.result.content[0].text, /Turbo Bloom/);
+  assert.equal(shotsRes.json.result.structuredContent.version, 1);
+  assert.equal(shotsRes.json.result.structuredContent.entries.length, 1);
+  assert.equal(shotsRes.json.result.structuredContent.entries[0].id, '11');
 });
 
 test('MCP_AUTH_TOKEN enforces constant-time Bearer auth on MCP routes while keeping /healthz open', async () => {
@@ -396,7 +393,7 @@ test('MCP_AUTH_TOKEN enforces constant-time Bearer auth on MCP routes while keep
     });
     assert.equal(validAuth.status, 200);
     const json = await validAuth.json();
-    assert.equal(json.result.tools.length, 10);
+    assert.equal(json.result.tools.length, 7);
   } finally {
     if (child.exitCode === null) {
       const exited = once(child, 'exit');

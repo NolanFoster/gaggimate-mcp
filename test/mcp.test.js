@@ -112,7 +112,21 @@ before(async () => {
         socket.send(JSON.stringify({
           tp: 'res:profiles:load',
           rid: message.rid,
-          profile: { id: message.id, label: 'Default', type: 'standard', temperature: 93, utility: false, phases: [] },
+          profile: {
+            id: message.id,
+            label: 'Default',
+            type: 'standard',
+            description: 'House espresso',
+            temperature: 93,
+            utility: false,
+            phases: [{
+              name: 'Extract',
+              phase: 'brew',
+              valve: 1,
+              duration: 30,
+              pump: { target: 'pressure', pressure: 9, flow: 0 },
+            }],
+          },
         }));
       }
       if (message.tp === 'req:profiles:save') {
@@ -181,15 +195,12 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   assert.equal(toolsList.error, undefined, stderr);
   const expectedTools = [
     'delete_profile',
-    'favorite_profile',
     'get_machine_status',
     'get_profile',
     'list_profiles',
     'list_recent_shots',
-    'reorder_profiles',
-    'save_profile',
-    'select_profile',
-    'unfavorite_profile',
+    'manage_profile',
+    'upsert_profile',
   ];
   assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), expectedTools);
   const byName = Object.fromEntries(toolsList.result.tools.map(t => [t.name, t]));
@@ -197,8 +208,10 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }
-  assert.equal(byName.save_profile.annotations?.readOnlyHint, false);
-  assert.equal(byName.save_profile.annotations?.destructiveHint, false);
+  assert.equal(byName.upsert_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.upsert_profile.annotations?.destructiveHint, false);
+  assert.equal(byName.manage_profile.annotations?.readOnlyHint, false);
+  assert.equal(byName.manage_profile.annotations?.idempotentHint, true);
   assert.equal(byName.delete_profile.annotations?.readOnlyHint, false);
   assert.equal(byName.delete_profile.annotations?.destructiveHint, true);
 
@@ -207,15 +220,17 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   const statusCall = await statusPromise;
   assert.equal(statusCall.error, undefined, stderr);
   assert.notEqual(statusCall.result.isError, true);
-  const statusData = JSON.parse(statusCall.result.content[0].text);
-  assert.equal(statusData.sys.s, 'ready');
-  assert.equal(statusData.ct, 93.2);
+  assert.match(statusCall.result.content[0].text, /GaggiMate Status: ready/);
+  assert.match(statusCall.result.content[0].text, /93\.2 °C/);
+  assert.equal(statusCall.result.structuredContent.state, 'ready');
+  assert.equal(statusCall.result.structuredContent.temperatureC, 93.2);
 
   const listProfilesPromise = waitForJsonRpc(child, 4);
   send(child, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_profiles', arguments: {} } });
   const listProfilesCall = await listProfilesPromise;
   assert.equal(listProfilesCall.error, undefined, stderr);
-  assert.deepEqual(JSON.parse(listProfilesCall.result.content[0].text), [
+  assert.match(listProfilesCall.result.content[0].text, /Brew profiles \(1\)/);
+  assert.deepEqual(listProfilesCall.result.structuredContent.brewProfiles, [
     { id: 'profile-1', label: 'Default', utility: false },
   ]);
 
@@ -223,7 +238,8 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   send(child, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_profile', arguments: { id: 'profile-1' } } });
   const getProfileCall = await getProfilePromise;
   assert.equal(getProfileCall.error, undefined, stderr);
-  assert.equal(JSON.parse(getProfileCall.result.content[0].text).temperature, 93);
+  assert.match(getProfileCall.result.content[0].text, /pressure 9 bar/);
+  assert.equal(getProfileCall.result.structuredContent.temperature, 93);
 
   const invalidProfilePromise = waitForJsonRpc(child, 6);
   send(child, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'get_profile', arguments: { id: '../bad' } } });
@@ -234,11 +250,10 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   send(child, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_recent_shots', arguments: { limit: 1 } } });
   const shotsCall = await shotsPromise;
   assert.equal(shotsCall.error, undefined, stderr);
-  const shotsData = JSON.parse(shotsCall.result.content[0].text);
-  assert.equal(shotsData.version, 1);
-  assert.equal(shotsData.entries.length, 1);
-  assert.equal(shotsData.entries[0].id, '11');
-  assert.equal(shotsData.entries[0].profileName, 'Turbo Bloom');
+  assert.match(shotsCall.result.content[0].text, /Turbo Bloom/);
+  assert.equal(shotsCall.result.structuredContent.version, 1);
+  assert.equal(shotsCall.result.structuredContent.entries.length, 1);
+  assert.equal(shotsCall.result.structuredContent.entries[0].id, '11');
 
   const savePromise = waitForJsonRpc(child, 8);
   send(child, {
@@ -246,7 +261,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
     id: 8,
     method: 'tools/call',
     params: {
-      name: 'save_profile',
+      name: 'upsert_profile',
       arguments: {
         profile: {
           label: 'Morning Lever',
@@ -260,21 +275,44 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
             pump: { target: 'pressure', pressure: 8, flow: 0 },
           }],
         },
+        select: true,
       },
     },
   });
   const saveCall = await savePromise;
   assert.equal(saveCall.error, undefined, stderr);
   assert.notEqual(saveCall.result.isError, true);
-  assert.equal(JSON.parse(saveCall.result.content[0].text).id, 'created-1');
+  assert.match(saveCall.result.content[0].text, /Created profile:/);
+  assert.match(saveCall.result.content[0].text, /Set as active profile/);
+  assert.equal(saveCall.result.structuredContent.profile.id, 'created-1');
+  assert.equal(saveCall.result.structuredContent.action, 'created');
 
-  const badSavePromise = waitForJsonRpc(child, 9);
+  const clonePromise = waitForJsonRpc(child, 9);
   send(child, {
     jsonrpc: '2.0',
     id: 9,
     method: 'tools/call',
     params: {
-      name: 'save_profile',
+      name: 'upsert_profile',
+      arguments: {
+        cloneFromId: 'profile-1',
+        changes: { label: 'Hotter Default', temperature: 95 },
+      },
+    },
+  });
+  const cloneCall = await clonePromise;
+  assert.equal(cloneCall.error, undefined, stderr);
+  assert.notEqual(cloneCall.result.isError, true);
+  assert.equal(cloneCall.result.structuredContent.action, 'cloned');
+  assert.equal(cloneCall.result.structuredContent.profile.temperature, 95);
+
+  const badSavePromise = waitForJsonRpc(child, 10);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/call',
+    params: {
+      name: 'upsert_profile',
       arguments: {
         profile: {
           label: 'Bad Target',
@@ -294,6 +332,27 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   });
   const badSaveCall = await badSavePromise;
   assert.ok(badSaveCall.error || badSaveCall.result?.isError);
+
+  const managePromise = waitForJsonRpc(child, 11);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'tools/call',
+    params: { name: 'manage_profile', arguments: { action: 'favorite', id: 'profile-1' } },
+  });
+  const manageCall = await managePromise;
+  assert.equal(manageCall.error, undefined, stderr);
+  assert.match(manageCall.result.content[0].text, /Added profile `profile-1` to favorites/);
+
+  const badManagePromise = waitForJsonRpc(child, 12);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 12,
+    method: 'tools/call',
+    params: { name: 'manage_profile', arguments: { action: 'reorder' } },
+  });
+  const badManageCall = await badManagePromise;
+  assert.ok(badManageCall.error || badManageCall.result?.isError);
 
   const exited = once(child, 'exit');
   child.stdin.end();

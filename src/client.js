@@ -88,6 +88,53 @@ export class GaggimateClient {
     return response.profile;
   }
 
+  async upsertProfile({ id, cloneFromId, profile, changes, select = false, favorite = false }, validateProfile) {
+    let payload;
+    let action;
+
+    if (profile) {
+      payload = profile;
+      action = profile.id ? 'updated' : 'created';
+    } else if (id) {
+      const existing = await this.getProfile(id);
+      if (existing.utility === true) {
+        throw new Error(`Refusing to modify utility profile "${id}"`);
+      }
+      const { favorite: _f, selected: _s, ...base } = existing;
+      if (base.dose === 0) delete base.dose;
+      payload = { ...base, ...changes, id };
+      action = 'updated';
+    } else if (cloneFromId) {
+      const existing = await this.getProfile(cloneFromId);
+      if (existing.utility === true) {
+        throw new Error(`Refusing to clone utility profile "${cloneFromId}"`);
+      }
+      const { id: _id, favorite: _f, selected: _s, ...base } = existing;
+      if (base.dose === 0) delete base.dose;
+      payload = {
+        ...base,
+        ...changes,
+        label: changes?.label ?? `${existing.label} (Copy)`,
+      };
+      action = 'cloned';
+    } else {
+      throw new Error('Provide one of profile, id, or cloneFromId');
+    }
+
+    const validated = validateProfile ? validateProfile(payload) : payload;
+    const saved = await this.saveProfile(validated);
+
+    if (select) await this.selectProfile(saved.id);
+    if (favorite) await this.favoriteProfile(saved.id);
+
+    return {
+      profile: saved,
+      action,
+      selected: Boolean(select),
+      favorited: Boolean(favorite),
+    };
+  }
+
   async selectProfile(id) {
     await this.request('req:profiles:select', { id });
     return { ok: true, id };
