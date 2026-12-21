@@ -12,7 +12,7 @@ COPY --chown=node:node src ./src
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8095 \
-    MCP_PATH=/mcp \
+    MCP_PATH=/mcp,/mcp/gaggimate \
     GAGGIMATE_TIMEOUT_MS=5000
 
 EXPOSE 8095

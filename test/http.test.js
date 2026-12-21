@@ -137,7 +137,7 @@ before(async () => {
       GAGGIMATE_TIMEOUT_MS: '2000',
       HOST: '127.0.0.1',
       PORT: String(mcpPort),
-      MCP_PATH: '/mcp',
+      MCP_PATH: '/mcp,/mcp/gaggimate',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -225,6 +225,15 @@ test('healthz, routing, and HTTP methods behave correctly', async () => {
 
   const wrongPath = await fetch(`${mcpBaseUrl}/wrong`, { method: 'POST' });
   assert.equal(wrongPath.status, 404);
+
+  const aliasPath = await fetch(`${mcpBaseUrl}/mcp/gaggimate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} }),
+  });
+  assert.equal(aliasPath.status, 200);
+  const aliasJson = await aliasPath.json();
+  assert.equal(aliasJson.result.tools.length, 4);
 });
 
 test('invalid JSON returns 400 JSON-RPC parse error', async () => {
@@ -319,4 +328,88 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
   assert.equal(shotsData.entries.length, 1);
   assert.equal(shotsData.entries[0].id, '11');
   assert.equal(shotsData.entries[0].profileName, 'Turbo Bloom');
+});
+
+test('MCP_AUTH_TOKEN enforces constant-time Bearer auth on MCP routes while keeping /healthz open', async () => {
+  const token = '0123456789abcdef0123456789abcdef';
+  const authPort = await getFreePort();
+  const authUrl = `http://127.0.0.1:${authPort}`;
+  const child = spawn(process.execPath, ['src/http.js'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...process.env,
+      GAGGIMATE_URL: `http://127.0.0.1:${mockPort}`,
+      GAGGIMATE_TIMEOUT_MS: '2000',
+      HOST: '127.0.0.1',
+      PORT: String(authPort),
+      MCP_AUTH_TOKEN: token,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  try {
+    await waitForHealth(authUrl);
+
+    const health = await fetch(`${authUrl}/healthz`);
+    assert.equal(health.status, 200);
+
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const missingAuth = await fetch(`${authUrl}/mcp/gaggimate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body,
+    });
+    assert.equal(missingAuth.status, 401);
+    assert.equal(missingAuth.headers.get('www-authenticate'), 'Bearer realm="gaggimate-mcp"');
+
+    const wrongAuth = await fetch(`${authUrl}/mcp/gaggimate`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: 'Bearer wrong-token-0123456789abcdef',
+      },
+      body,
+    });
+    assert.equal(wrongAuth.status, 401);
+
+    const validAuth = await fetch(`${authUrl}/mcp/gaggimate`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+    assert.equal(validAuth.status, 200);
+    const json = await validAuth.json();
+    assert.equal(json.result.tools.length, 4);
+  } finally {
+    if (child.exitCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await exited;
+    }
+  }
+});
+
+test('MCP_AUTH_TOKEN shorter than 16 characters fails fast on startup', async () => {
+  const shortPort = await getFreePort();
+  const child = spawn(process.execPath, ['src/http.js'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...process.env,
+      GAGGIMATE_URL: `http://127.0.0.1:${mockPort}`,
+      HOST: '127.0.0.1',
+      PORT: String(shortPort),
+      MCP_AUTH_TOKEN: 'short',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  const [code] = await once(child, 'exit');
+  assert.notEqual(code, 0);
+  assert.match(stderr, /MCP_AUTH_TOKEN must be at least 16 characters/);
 });

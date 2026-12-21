@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -7,6 +8,7 @@ import { GaggimateClient } from './client.js';
 import { parseTimeout } from './security.js';
 
 const MAX_BODY_BYTES = 1024 * 1024; // 1 MiB
+const DEFAULT_MCP_PATHS = '/mcp,/mcp/gaggimate';
 
 function parsePort(value) {
   if (value === undefined || value === '') return 8095;
@@ -17,17 +19,44 @@ function parsePort(value) {
   return port;
 }
 
-function normalizeMcpPath(value) {
-  const raw = (value ?? '/mcp').trim();
-  if (!raw) return '/mcp';
-  return raw.startsWith('/') ? raw : `/${raw}`;
+function parseMcpPaths(value) {
+  const raw = value === undefined || value.trim() === '' ? DEFAULT_MCP_PATHS : value;
+  const paths = new Set(
+    raw
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(Boolean)
+      .map(entry => (entry.startsWith('/') ? entry : `/${entry}`)),
+  );
+  if (paths.size === 0) {
+    throw new Error('MCP_PATH must contain at least one path');
+  }
+  return paths;
+}
+
+function parseAuthToken(value) {
+  if (value === undefined || value.trim() === '') return null;
+  const token = value.trim();
+  if (token.length < 16) {
+    throw new Error('MCP_AUTH_TOKEN must be at least 16 characters when set');
+  }
+  return token;
+}
+
+function constantTimeTokenMatch(provided, expected) {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 const resolver = createTargetResolver(process.env.GAGGIMATE_URL ?? '');
 const timeoutMs = parseTimeout(process.env.GAGGIMATE_TIMEOUT_MS);
 const port = parsePort(process.env.PORT);
 const host = process.env.HOST || '0.0.0.0';
-const mcpPath = normalizeMcpPath(process.env.MCP_PATH);
+const mcpPaths = parseMcpPaths(process.env.MCP_PATH);
+const authToken = parseAuthToken(process.env.MCP_AUTH_TOKEN);
 
 async function withClient(fn) {
   const url = await resolver.resolve();
@@ -123,8 +152,21 @@ const httpServer = http.createServer(async (req, res) => {
     return sendJson(res, 200, { status: 'ok' });
   }
 
-  if (pathname !== mcpPath) {
+  if (!mcpPaths.has(pathname)) {
     return sendJson(res, 404, { error: 'Not found' });
+  }
+
+  if (authToken !== null) {
+    const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || '');
+    const provided = match ? match[1].trim() : '';
+    if (!constantTimeTokenMatch(provided, authToken)) {
+      return sendJson(
+        res,
+        401,
+        { error: 'Unauthorized' },
+        { 'WWW-Authenticate': 'Bearer realm="gaggimate-mcp"' },
+      );
+    }
   }
 
   if (req.method === 'GET') {
@@ -208,8 +250,10 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 httpServer.listen(port, host, () => {
+  const pathList = [...mcpPaths].join(', ');
+  const authMode = authToken !== null ? 'bearer' : 'none (LAN-only)';
   console.log(
-    `[gaggimate-mcp] listening on http://${host}:${port}${mcpPath} (target: ${resolver.target.display}, timeout: ${timeoutMs}ms)`,
+    `[gaggimate-mcp] listening on http://${host}:${port} paths=[${pathList}] auth=${authMode} (target: ${resolver.target.display}, timeout: ${timeoutMs}ms)`,
   );
   if (resolver.target.kind === 'hostname') {
     resolver.resolve()

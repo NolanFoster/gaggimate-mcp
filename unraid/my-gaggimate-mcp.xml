@@ -25,5 +25,6 @@
   <Config Name="GAGGIMATE_URL" Target="GAGGIMATE_URL" Default="http://gaggimate.local" Mode="" Description="Origin-only HTTP URL for the GaggiMate display. Supports .local mDNS / single-label LAN hostnames (resolved to private IPs) as well as private or link-local IP addresses." Type="Variable" Display="always" Required="true" Mask="false">http://gaggimate.local</Config>
   <Config Name="GAGGIMATE_TIMEOUT_MS" Target="GAGGIMATE_TIMEOUT_MS" Default="5000" Mode="" Description="Request timeout in milliseconds (1000-30000)." Type="Variable" Display="always" Required="false" Mask="false">5000</Config>
   <Config Name="PORT" Target="PORT" Default="8095" Mode="" Description="Internal listening port inside the container." Type="Variable" Display="advanced" Required="false" Mask="false">8095</Config>
-  <Config Name="MCP_PATH" Target="MCP_PATH" Default="/mcp" Mode="" Description="HTTP path for the Streamable HTTP MCP endpoint." Type="Variable" Display="advanced" Required="false" Mask="false">/mcp</Config>
+  <Config Name="MCP_PATH" Target="MCP_PATH" Default="/mcp,/mcp/gaggimate" Mode="" Description="Comma-separated HTTP paths for the Streamable HTTP MCP endpoint." Type="Variable" Display="advanced" Required="false" Mask="false">/mcp,/mcp/gaggimate</Config>
+  <Config Name="MCP_AUTH_TOKEN" Target="MCP_AUTH_TOKEN" Default="" Mode="" Description="Optional Bearer token (minimum 16 chars; recommended 64-char hex from openssl rand -hex 32). Required if exposing via a tunnel or reverse proxy." Type="Variable" Display="always" Required="false" Mask="true"/>
 </Container>

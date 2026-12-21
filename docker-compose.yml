@@ -11,7 +11,8 @@ services:
       GAGGIMATE_TIMEOUT_MS: ${GAGGIMATE_TIMEOUT_MS:-5000}
       PORT: "8095"
       HOST: 0.0.0.0
-      MCP_PATH: ${MCP_PATH:-/mcp}
+      MCP_PATH: ${MCP_PATH:-/mcp,/mcp/gaggimate}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
     read_only: true
     cap_drop:
       - ALL

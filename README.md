@@ -8,7 +8,7 @@ A small, **read-only** Model Context Protocol (MCP) server for querying a GaggiM
 
 - The server communicates only with the configured device address, and only over HTTP/WebSocket.
 - The configured address must be a private/link-local IP address or `localhost`; public Internet addresses, URL credentials, path prefixes, HTTPS, redirects, and other hosts are rejected.
-- The default MCP entrypoint uses **stdio** and does not open a listening port. An optional LAN-only Streamable HTTP server (`src/http.js` / Docker image) opens a port without authentication and must only be run on a trusted LAN.
+- The default MCP entrypoint uses **stdio** and does not open a listening port. An optional Streamable HTTP server (`src/http.js` / Docker image) opens a listening port; leave `MCP_AUTH_TOKEN` unset only on a trusted LAN, and always set a strong `MCP_AUTH_TOKEN` before exposing it through a tunnel or reverse proxy.
 - All exposed tools are read-only. No brew, flush, heater, settings, profile write/delete, OTA, or history mutation commands are exposed.
 - The server deliberately does not call `GET /api/settings`: that firmware endpoint returns saved Wi-Fi and Home Assistant credentials among other settings.
 - GaggiMate's local API has no authentication in the protocol inspected. Keep the machine on a trusted LAN and secure the MCP host; do not expose its network to untrusted clients.
@@ -74,8 +74,11 @@ HTTP mode defaults to `GAGGIMATE_URL=http://gaggimate.local` and resolves `.loca
 If your router does not serve DHCP hostnames in DNS, either use `network_mode: host` (Unraid **Host** network) for direct mDNS, or set `GAGGIMATE_URL` to a reserved private IP such as `http://192.168.1.50`.
 
 Endpoints:
-- `GET /healthz`: liveness check (`{"status":"ok"}`)
-- `POST /mcp` (configurable via `MCP_PATH`): stateless Streamable HTTP MCP endpoint
+- `GET /healthz`: unauthenticated liveness check (`{"status":"ok"}`)
+- `POST /mcp` and `POST /mcp/gaggimate` (configurable comma-separated `MCP_PATH`): stateless Streamable HTTP MCP endpoint
+
+Authentication (required for tunnels / remote agents):
+- Set `MCP_AUTH_TOKEN` (minimum 16 characters; recommended `openssl rand -hex 32`) to require `Authorization: Bearer <token>` on all MCP routes using constant-time comparison. `/healthz` remains unauthenticated.
 
 MCP client configuration:
 
