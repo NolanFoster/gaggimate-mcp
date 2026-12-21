@@ -13,6 +13,11 @@ services:
       HOST: 0.0.0.0
       MCP_PATH: ${MCP_PATH:-/mcp,/mcp/gaggimate}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      CACHE_DIR: ${CACHE_DIR:-}
+      CACHE_SYNC_INTERVAL_MS: ${CACHE_SYNC_INTERVAL_MS:-300000}
+    # Optional offline cache mount (set CACHE_DIR=/data to enable):
+    # volumes:
+    #   - ./cache:/data
     read_only: true
     cap_drop:
       - ALL

@@ -1,0 +1,278 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const DEFAULT_SYNC_INTERVAL_MS = 300_000;
+const MAX_PROFILES_BY_ID = 100;
+const MAX_SHOT_DETAILS_BY_ID = 50;
+const MAX_SHOT_NOTES_BY_ID = 200;
+const MAX_RECENT_SHOTS = 50;
+
+export function parseCacheSyncInterval(value) {
+  if (value === undefined || value === '') return DEFAULT_SYNC_INTERVAL_MS;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || (parsed !== 0 && (parsed < 10_000 || parsed > 86_400_000))) {
+    throw new Error('CACHE_SYNC_INTERVAL_MS must be 0 or an integer between 10000 and 86400000');
+  }
+  return parsed;
+}
+
+function emptySnapshot() {
+  return {
+    version: 1,
+    profilesList: null,
+    profilesById: {},
+    recentShots: null,
+    allShots: null,
+    shotLogsById: {},
+    shotNotesById: {},
+    firmwareInfo: null,
+  };
+}
+
+function setBounded(record, key, entry, maxEntries) {
+  if (Object.prototype.hasOwnProperty.call(record, key)) {
+    delete record[key];
+  }
+  record[key] = entry;
+  const keys = Object.keys(record);
+  while (keys.length > maxEntries) {
+    const oldest = keys.shift();
+    delete record[oldest];
+  }
+}
+
+function getBounded(record, key) {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return null;
+  const entry = record[key];
+  // Touch key to maintain LRU order.
+  delete record[key];
+  record[key] = entry;
+  return entry;
+}
+
+export function createNoopCache() {
+  return {
+    enabled: false,
+    async load() {},
+    getProfilesList: () => null,
+    setProfilesList: async () => {},
+    getProfile: () => null,
+    setProfile: async () => {},
+    deleteProfile: async () => {},
+    getRecentShots: () => null,
+    setRecentShots: async () => {},
+    getAllShots: () => null,
+    setAllShots: async () => {},
+    getShotLog: () => null,
+    setShotLog: async () => {},
+    getShotNotes: () => null,
+    setShotNotes: async () => {},
+    getFirmwareInfo: () => null,
+    setFirmwareInfo: async () => {},
+  };
+}
+
+export function createSnapshotCache(cacheDir) {
+  const dir = typeof cacheDir === 'string' ? cacheDir.trim() : '';
+  if (!dir) return createNoopCache();
+
+  const filePath = path.join(dir, 'snapshot.json');
+  let state = emptySnapshot();
+  let saveChain = Promise.resolve();
+
+  function persist() {
+    const serialized = JSON.stringify(state);
+    saveChain = saveChain
+      .then(async () => {
+        await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+        const tmpPath = path.join(dir, `snapshot.json.tmp.${process.pid}.${randomUUID()}`);
+        try {
+          await fs.writeFile(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+          await fs.rename(tmpPath, filePath);
+        } catch (err) {
+          await fs.unlink(tmpPath).catch(() => {});
+          throw err;
+        }
+      })
+      .catch(err => {
+        console.warn(`[gaggimate-mcp] cache write warning: ${err.message}`);
+      });
+    return saveChain;
+  }
+
+  function nowIso() {
+    return new Date().toISOString();
+  }
+
+  function updateShotIndexEntry(indexEntry, id, notes) {
+    if (!indexEntry?.data?.entries) return;
+    const target = indexEntry.data.entries.find(e => String(e.id) === String(id));
+    if (!target) return;
+    target.hasNotes = true;
+    if (notes.rating !== undefined) {
+      target.rating = notes.rating > 0 ? notes.rating : null;
+    }
+    if (typeof notes.doseOut === 'string' && notes.doseOut !== '') {
+      const vol = Number(notes.doseOut);
+      if (Number.isFinite(vol) && vol > 0) target.volumeMl = Number(vol.toFixed(1));
+    }
+    indexEntry.cachedAt = nowIso();
+  }
+
+  return {
+    enabled: true,
+    filePath,
+
+    async load() {
+      try {
+        const raw = await fs.readFile(filePath, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && parsed.version === 1) {
+          state = {
+            ...emptySnapshot(),
+            ...parsed,
+            profilesById: parsed.profilesById && typeof parsed.profilesById === 'object' ? parsed.profilesById : {},
+            shotLogsById: parsed.shotLogsById && typeof parsed.shotLogsById === 'object' ? parsed.shotLogsById : {},
+            shotNotesById: parsed.shotNotesById && typeof parsed.shotNotesById === 'object' ? parsed.shotNotesById : {},
+          };
+        }
+      } catch (err) {
+        if (err?.code !== 'ENOENT') {
+          console.warn(`[gaggimate-mcp] ignoring unreadable cache file: ${err.message}`);
+        }
+      }
+    },
+
+    getProfilesList: () => state.profilesList,
+    setProfilesList(profiles) {
+      state.profilesList = { data: profiles, cachedAt: nowIso() };
+      return persist();
+    },
+
+    getProfile: id => getBounded(state.profilesById, String(id)),
+    setProfile(profile, { updateList = false } = {}) {
+      if (!profile || !profile.id) return Promise.resolve();
+      const id = String(profile.id);
+      setBounded(state.profilesById, id, { data: profile, cachedAt: nowIso() }, MAX_PROFILES_BY_ID);
+      if (updateList && state.profilesList?.data) {
+        const summary = { id, label: profile.label, utility: Boolean(profile.utility) };
+        const existingIdx = state.profilesList.data.findIndex(p => p.id === id);
+        if (existingIdx >= 0) {
+          state.profilesList.data[existingIdx] = summary;
+        } else {
+          state.profilesList.data.push(summary);
+        }
+        state.profilesList.cachedAt = nowIso();
+      }
+      return persist();
+    },
+
+    deleteProfile(id) {
+      const key = String(id);
+      delete state.profilesById[key];
+      if (state.profilesList?.data) {
+        state.profilesList.data = state.profilesList.data.filter(p => p.id !== key);
+        state.profilesList.cachedAt = nowIso();
+      }
+      return persist();
+    },
+
+    getRecentShots: () => state.recentShots,
+    setRecentShots(result) {
+      const incoming = Array.isArray(result?.entries) ? result.entries : [];
+      const mergedMap = new Map();
+      if (Array.isArray(state.recentShots?.data?.entries)) {
+        for (const entry of state.recentShots.data.entries) {
+          mergedMap.set(String(entry.id), entry);
+        }
+      }
+      for (const entry of incoming) {
+        mergedMap.set(String(entry.id), entry);
+      }
+      const merged = [...mergedMap.values()]
+        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
+        .slice(0, MAX_RECENT_SHOTS);
+      state.recentShots = {
+        data: { version: result.version, entries: merged },
+        cachedAt: nowIso(),
+      };
+      return persist();
+    },
+
+    getAllShots: () => state.allShots,
+    setAllShots(result) {
+      state.allShots = { data: result, cachedAt: nowIso() };
+      return persist();
+    },
+
+    getShotLog: id => getBounded(state.shotLogsById, String(id)),
+    setShotLog(id, parsedLog) {
+      setBounded(state.shotLogsById, String(id), { data: parsedLog, cachedAt: nowIso() }, MAX_SHOT_DETAILS_BY_ID);
+      return persist();
+    },
+
+    getShotNotes: id => getBounded(state.shotNotesById, String(id)),
+    setShotNotes(id, notes) {
+      const key = String(id);
+      setBounded(state.shotNotesById, key, { data: notes, cachedAt: nowIso() }, MAX_SHOT_NOTES_BY_ID);
+      if (notes && typeof notes === 'object') {
+        updateShotIndexEntry(state.recentShots, key, notes);
+        updateShotIndexEntry(state.allShots, key, notes);
+      }
+      return persist();
+    },
+
+    getFirmwareInfo: () => state.firmwareInfo,
+    setFirmwareInfo(info) {
+      state.firmwareInfo = { data: info, cachedAt: nowIso() };
+      return persist();
+    },
+  };
+}
+
+export function startCacheSync(withClient, cache, intervalMs = DEFAULT_SYNC_INTERVAL_MS) {
+  if (!cache?.enabled || !intervalMs || intervalMs <= 0) {
+    return () => {};
+  }
+
+  let syncing = false;
+  let stopped = false;
+
+  const runSync = async () => {
+    if (syncing || stopped) return;
+    syncing = true;
+    try {
+      const profiles = await withClient(client => client.listProfiles());
+      await cache.setProfilesList(profiles);
+      for (const p of profiles) {
+        if (stopped) return;
+        try {
+          const full = await withClient(client => client.getProfile(p.id));
+          await cache.setProfile(full);
+        } catch {
+          // Skip individual profile failure during background sync
+        }
+      }
+      if (stopped) return;
+      const recent = await withClient(client => client.listRecentShots(MAX_RECENT_SHOTS));
+      await cache.setRecentShots(recent);
+      if (stopped) return;
+      const fw = await withClient(client => client.getFirmwareInfo());
+      await cache.setFirmwareInfo(fw);
+    } catch {
+      // Machine offline or unreachable — keep existing cache untouched
+    } finally {
+      syncing = false;
+    }
+  };
+
+  const timer = setInterval(runSync, intervalMs);
+  timer.unref?.();
+  runSync().catch(() => {});
+
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}

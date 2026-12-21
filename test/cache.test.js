@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { createSnapshotCache, parseCacheSyncInterval } from '../src/cache.js';
+import { registerTools } from '../src/tools.js';
+
+test('cache is a no-op when CACHE_DIR is unset or empty', async () => {
+  const cache = createSnapshotCache('');
+  assert.equal(cache.enabled, false);
+  await cache.load();
+  await cache.setProfilesList([{ id: 'p1', label: 'P1', utility: false }]);
+  assert.equal(cache.getProfilesList(), null);
+});
+
+test('parseCacheSyncInterval validates bounds cleanly', () => {
+  assert.equal(parseCacheSyncInterval(undefined), 300_000);
+  assert.equal(parseCacheSyncInterval('0'), 0);
+  assert.equal(parseCacheSyncInterval('60000'), 60_000);
+  assert.throws(() => parseCacheSyncInterval('5000'), /0 or an integer between 10000 and 86400000/);
+  assert.throws(() => parseCacheSyncInterval('999999999'), /0 or an integer between 10000 and 86400000/);
+});
+
+test('snapshot cache persists atomically, ignores corrupt files, merges shots, and evicts deletes', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gaggimate-cache-test-'));
+  try {
+    // Corrupt file should be ignored gracefully.
+    await fs.writeFile(path.join(dir, 'snapshot.json'), '{not-valid-json', 'utf8');
+    const cache = createSnapshotCache(dir);
+    await cache.load();
+    assert.equal(cache.getProfilesList(), null);
+
+    await cache.setProfilesList([{ id: 'p1', label: 'Default', utility: false }]);
+    await cache.setProfile({ id: 'p2', label: 'New', utility: false }, { updateList: true });
+    await cache.setRecentShots({
+      version: 2,
+      entries: [
+        { id: '1', timestamp: 100, volumeMl: 36, rating: null, hasNotes: false },
+        { id: '2', timestamp: 200, volumeMl: 38, rating: null, hasNotes: false },
+      ],
+    });
+    // Smaller recent fetch keeps older cached entry #1.
+    await cache.setRecentShots({
+      version: 2,
+      entries: [{ id: '3', timestamp: 300, volumeMl: 40, rating: null, hasNotes: false }],
+    });
+    await cache.setShotNotes('3', { id: '3', rating: 5, doseOut: '41.2' });
+    await cache.setFirmwareInfo({ displayVersion: 'v1.0.0', controllerVersion: 'v1.0.0' });
+    await cache.deleteProfile('p2');
+
+    // Reload from disk into a fresh cache instance.
+    const reloaded = createSnapshotCache(dir);
+    await reloaded.load();
+    assert.deepEqual(reloaded.getProfilesList().data, [{ id: 'p1', label: 'Default', utility: false }]);
+    assert.equal(reloaded.getProfile('p2'), null);
+    assert.deepEqual(reloaded.getRecentShots().data.entries.map(e => e.id), ['3', '2', '1']);
+    assert.equal(reloaded.getRecentShots().data.entries[0].rating, 5);
+    assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 41.2);
+    assert.equal(reloaded.getFirmwareInfo().data.displayVersion, 'v1.0.0');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('tools fall back to cached reads offline while status and writes still fail loudly', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gaggimate-offline-test-'));
+  try {
+    const cache = createSnapshotCache(dir);
+    await cache.load();
+    let online = true;
+
+    const fakeClient = {
+      getStatus: async () => ({ tp: 'evt:status', sys: { s: 'ready' }, m: 0, ct: 93 }),
+      getFirmwareInfo: async () => ({ displayVersion: 'v2.0.0', controllerVersion: 'v2.0.0', latestVersion: 'v2.0.0' }),
+      getScaleInfo: async () => ({ connected: true, name: 'Bookoo', battery: 80 }),
+      listProfiles: async () => [{ id: 'adapt', label: 'Adaptive v2', utility: false }],
+      getProfile: async id => ({
+        id,
+        label: 'Adaptive v2',
+        type: 'pro',
+        description: '',
+        temperature: 93,
+        utility: false,
+        phases: [{ name: 'Brew', phase: 'brew', valve: 1, duration: 30, pump: { target: 'pressure', pressure: 8, flow: 0 } }],
+      }),
+      listRecentShots: async () => ({ version: 2, entries: [{ id: '1', timestamp: 100, durationMs: 30000, volumeMl: 36, rating: 4, profileId: 'adapt', profileName: 'Adaptive v2', averageTemperatureC: 93, maximumPressureBar: 8, averageFlowMlPerSecond: 2, completed: true, hasNotes: false }] }),
+      deleteProfile: async () => ({ ok: true, deleted: 'adapt' }),
+    };
+
+    const withClient = async fn => {
+      if (!online) throw new Error('Could not resolve gaggimate.local on the local network (device may be powered off)');
+      return fn(fakeClient);
+    };
+
+    const handlers = new Map();
+    const fakeServer = {
+      registerTool(name, _meta, handler) {
+        handlers.set(name, handler);
+      },
+    };
+    registerTools(fakeServer, withClient, { cache });
+
+    // Prime cache while online.
+    await handlers.get('get_machine_info')({});
+    await handlers.get('list_profiles')({});
+    await handlers.get('get_profile')({ id: 'adapt' });
+    await handlers.get('list_recent_shots')({ limit: 8 });
+
+    // Go offline.
+    online = false;
+
+    const infoOffline = await handlers.get('get_machine_info')({});
+    assert.match(infoOffline.content[0].text, /Offline \(cached snapshot/);
+    assert.equal(infoOffline.structuredContent.cached, true);
+    assert.equal(infoOffline.structuredContent.machineReachable, false);
+    assert.equal(infoOffline.structuredContent.firmware.displayVersion, 'v2.0.0');
+    assert.equal(infoOffline.structuredContent.scale, null);
+
+    const profilesOffline = await handlers.get('list_profiles')({});
+    assert.equal(profilesOffline.structuredContent.cached, true);
+    assert.equal(profilesOffline.structuredContent.brewProfiles[0].id, 'adapt');
+
+    const profileOffline = await handlers.get('get_profile')({ id: 'adapt' });
+    assert.equal(profileOffline.structuredContent.cached, true);
+    assert.equal(profileOffline.structuredContent.label, 'Adaptive v2');
+
+    const shotsOffline = await handlers.get('list_recent_shots')({ limit: 5 });
+    assert.equal(shotsOffline.structuredContent.cached, true);
+    assert.equal(shotsOffline.structuredContent.entries.length, 1);
+
+    // Status and writes MUST still fail loudly when offline.
+    await assert.rejects(() => handlers.get('get_machine_status')({}), /powered off/);
+    await assert.rejects(() => handlers.get('delete_profile')({ id: 'adapt' }), /powered off/);
+
+    // Sanity check real McpServer registration succeeds with cache option.
+    const realServer = new McpServer({ name: 'test', version: '0.1.0' });
+    registerTools(realServer, withClient, { cache });
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

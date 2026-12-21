@@ -46,6 +46,55 @@ export function toolResult({ text, data }) {
   };
 }
 
+export function markOfflineResult({ text, data }, cachedAt) {
+  const banner = `> **Offline (cached snapshot from ${cachedAt}):** GaggiMate is currently unreachable (likely powered off).`;
+  return toolResult({
+    text: `${banner}\n\n${text}`,
+    data: { ...data, cached: true, cachedAt, machineReachable: false },
+  });
+}
+
+export function formatMachineInfo({ firmware, scale }) {
+  const lines = ['**GaggiMate Machine Info**'];
+
+  if (firmware) {
+    lines.push('', 'Firmware:');
+    if (firmware.hardware) lines.push(`- Hardware: ${firmware.hardware}`);
+    if (firmware.displayVersion) {
+      lines.push(`- Display: ${firmware.displayVersion}${firmware.displayUpdateAvailable ? ' (update available)' : ''}`);
+    }
+    if (firmware.controllerVersion) {
+      lines.push(`- Controller: ${firmware.controllerVersion}${firmware.controllerUpdateAvailable ? ' (update available)' : ''}`);
+    }
+    if (firmware.latestVersion) lines.push(`- Latest available: ${firmware.latestVersion}`);
+    if (firmware.channel) lines.push(`- Update channel: ${firmware.channel}`);
+    if (firmware.updating) lines.push('- **Update currently in progress**');
+  } else {
+    lines.push('', 'Firmware: *(unavailable)*');
+  }
+
+  if (scale) {
+    lines.push('', 'Bluetooth scale:');
+    if (scale.connected) {
+      const battery = typeof scale.battery === 'number' ? `, battery ${scale.battery}%` : '';
+      const rssi = typeof scale.rssi === 'number' ? `, ${scale.rssi} dBm` : '';
+      lines.push(`- Connected: **${scale.name || 'Unnamed scale'}**${battery}${rssi}`);
+    } else {
+      lines.push('- Connected: no');
+    }
+    if (scale.savedName || scale.saved) {
+      lines.push(`- Saved scale: ${scale.savedName || scale.saved}`);
+    }
+  } else {
+    lines.push('', 'Bluetooth scale: *(unavailable)*');
+  }
+
+  return {
+    text: lines.join('\n'),
+    data: { firmware: firmware ?? null, scale: scale ?? null },
+  };
+}
+
 export function formatMachineStatus(raw) {
   const modeCode = typeof raw.m === 'number' ? raw.m : null;
   const mode = modeCode !== null ? (MODE_LABELS[modeCode] ?? `Mode ${modeCode}`) : 'Unknown';

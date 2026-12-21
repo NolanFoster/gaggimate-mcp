@@ -311,14 +311,66 @@ export class GaggimateClient {
     });
   }
 
-  async httpGet(path, maxBytes = MAX_RESPONSE_BYTES) {
+  async getFirmwareInfo() {
+    return this.withSocket(socket => new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        socket.off('message', onMessage);
+        socket.off('error', onError);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Timed out waiting for res:ota-settings'));
+      }, this.timeoutMs);
+      const onError = error => {
+        cleanup();
+        reject(error);
+      };
+      const onMessage = raw => {
+        let message;
+        try { message = JSON.parse(raw.toString()); } catch { return; }
+        // Firmware omits rid on res:ota-settings and interleaves evt:status frames.
+        if (!message || typeof message !== 'object' || message.tp !== 'res:ota-settings') return;
+        cleanup();
+        resolve({
+          displayVersion: message.displayVersion ?? null,
+          controllerVersion: message.controllerVersion ?? null,
+          latestVersion: message.latestVersion ?? null,
+          hardware: message.hardware ?? null,
+          channel: message.channel ?? null,
+          displayUpdateAvailable: Boolean(message.displayUpdateAvailable),
+          controllerUpdateAvailable: Boolean(message.controllerUpdateAvailable),
+          updating: Boolean(message.updating),
+        });
+      };
+      socket.on('message', onMessage);
+      socket.once('error', onError);
+      socket.send(JSON.stringify({ tp: 'req:ota-settings', update: false }));
+    }));
+  }
+
+  async getScaleInfo() {
+    const bytes = await this.httpGet('/api/scales/info', MAX_RESPONSE_BYTES, 'application/json');
+    let parsed;
+    try {
+      parsed = JSON.parse(new TextDecoder('utf-8', { fatal: false }).decode(bytes));
+    } catch {
+      throw new Error('GaggiMate returned invalid JSON for scale info');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('GaggiMate returned an invalid scale info payload');
+    }
+    return parsed;
+  }
+
+  async httpGet(path, maxBytes = MAX_RESPONSE_BYTES, accept = 'application/octet-stream') {
     const url = new URL(path, this.baseUrl);
     const limitLabel = `${Math.round(maxBytes / 1024)} KiB`;
     const response = await fetch(url, {
       method: 'GET',
       redirect: 'error',
       signal: AbortSignal.timeout(this.timeoutMs),
-      headers: { accept: 'application/octet-stream' },
+      headers: { accept },
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});

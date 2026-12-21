@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createSnapshotCache, parseCacheSyncInterval, startCacheSync } from './cache.js';
 import { createTargetResolver } from './resolver.js';
 import { GaggimateClient } from './client.js';
 import { parseTimeout } from './security.js';
@@ -57,6 +58,9 @@ const port = parsePort(process.env.PORT);
 const host = process.env.HOST || '0.0.0.0';
 const mcpPaths = parseMcpPaths(process.env.MCP_PATH);
 const authToken = parseAuthToken(process.env.MCP_AUTH_TOKEN);
+const cache = createSnapshotCache(process.env.CACHE_DIR);
+const cacheSyncIntervalMs = parseCacheSyncInterval(process.env.CACHE_SYNC_INTERVAL_MS);
+await cache.load();
 
 async function withClient(fn) {
   const url = await resolver.resolve();
@@ -70,7 +74,7 @@ async function withClient(fn) {
 
 function createMcpServer() {
   const server = new McpServer({ name: 'gaggimate-mcp', version: '0.1.0' });
-  registerTools(server, withClient);
+  registerTools(server, withClient, { cache });
   return server;
 }
 
@@ -209,8 +213,11 @@ const httpServer = http.createServer(async (req, res) => {
   }
 });
 
+let stopCacheSync = () => {};
+
 const shutdown = signal => {
   console.log(`[gaggimate-mcp] received ${signal}, shutting down`);
+  stopCacheSync();
   httpServer.close(() => process.exit(0));
 };
 
@@ -220,9 +227,11 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 httpServer.listen(port, host, () => {
   const pathList = [...mcpPaths].join(', ');
   const authMode = authToken !== null ? 'bearer' : 'none (LAN-only)';
+  const cacheMode = cache.enabled ? `enabled (${cache.filePath}, sync ${cacheSyncIntervalMs}ms)` : 'disabled';
   console.log(
-    `[gaggimate-mcp] listening on http://${host}:${port} paths=[${pathList}] auth=${authMode} (target: ${resolver.target.display}, timeout: ${timeoutMs}ms)`,
+    `[gaggimate-mcp] listening on http://${host}:${port} paths=[${pathList}] auth=${authMode} cache=${cacheMode} (target: ${resolver.target.display}, timeout: ${timeoutMs}ms)`,
   );
+  stopCacheSync = startCacheSync(withClient, cache, cacheSyncIntervalMs);
   if (resolver.target.kind === 'hostname') {
     resolver.resolve()
       .then(url => console.log(`[gaggimate-mcp] resolved ${resolver.target.hostname} -> ${url.origin}`))
