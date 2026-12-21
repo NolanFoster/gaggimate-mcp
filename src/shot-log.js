@@ -357,7 +357,11 @@ export function analyzeShotData(parsed, { notes = null, includeCurve = false, ma
       const slice = samples.slice(startIdx, Math.max(startIdx, endIdx));
       if (slice.length === 0) continue;
       const startMs = slice[0].t ?? 0;
-      const endMs = slice[slice.length - 1].t ?? startMs;
+      const lastSliceMs = slice[slice.length - 1].t ?? startMs;
+      const isLastPhase = i + 1 >= transitions.length;
+      const endMs = isLastPhase
+        ? Math.max(lastSliceMs, parsed.duration || 0)
+        : (samples[endIdx]?.t ?? lastSliceMs);
       const slicePressures = slice.map(s => s.cp).filter(v => typeof v === 'number');
       phaseSummaries.push({
         phaseNumber: transitions[i].phaseNumber,

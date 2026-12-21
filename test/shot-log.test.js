@@ -129,6 +129,12 @@ test('analyzeShotData computes metrics, observations, and preserves phase bounda
   assert.equal(analysis.timeToFirstDropMs, 6000);
   assert.equal(analysis.metrics.peakPressureBar, 9.2);
   assert.equal(analysis.phaseSummaries.length, 2);
+  assert.equal(analysis.phaseSummaries[0].startMs, 0);
+  assert.equal(analysis.phaseSummaries[0].endMs, 5000);
+  assert.equal(analysis.phaseSummaries[0].durationMs, 5000);
+  assert.equal(analysis.phaseSummaries[1].startMs, 5000);
+  assert.equal(analysis.phaseSummaries[1].endMs, 30000);
+  assert.equal(analysis.phaseSummaries[1].durationMs, 25000);
   assert.equal(analysis.downsampled, true);
   assert.equal(analysis.curve.length, 15);
   assert.ok(analysis.curve.some(pt => pt.tMs === 0));
