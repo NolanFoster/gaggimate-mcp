@@ -28,6 +28,7 @@ function emptySnapshot() {
     allShots: null,
     shotLogsById: {},
     shotNotesById: {},
+    recordedVolumesById: {},
     firmwareInfo: null,
   };
 }
@@ -111,14 +112,27 @@ export function createSnapshotCache(cacheDir) {
 
   function updateShotIndexEntry(indexEntry, id, notes) {
     if (!indexEntry?.data?.entries) return;
-    const target = indexEntry.data.entries.find(e => String(e.id) === String(id));
+    const key = String(id);
+    const target = indexEntry.data.entries.find(e => String(e.id) === key);
     if (!target) return;
     target.hasNotes = true;
     target.rating = typeof notes.rating === 'number' && notes.rating > 0 ? notes.rating : null;
-    if (typeof notes.doseOut === 'string' && notes.doseOut !== '') {
-      const vol = Number(notes.doseOut);
-      if (Number.isFinite(vol) && vol > 0) target.volumeMl = Number(vol.toFixed(1));
+
+    const doseOutVal = typeof notes.doseOut === 'string' && notes.doseOut !== ''
+      ? Number(notes.doseOut)
+      : NaN;
+    if (Number.isFinite(doseOutVal) && doseOutVal > 0) {
+      if (!Object.prototype.hasOwnProperty.call(state.recordedVolumesById, key)) {
+        state.recordedVolumesById[key] = target.volumeMl ?? null;
+      }
+      target.volumeMl = Number(doseOutVal.toFixed(1));
+    } else if (Object.prototype.hasOwnProperty.call(state.recordedVolumesById, key)) {
+      target.volumeMl = state.recordedVolumesById[key];
+    } else if (state.shotLogsById[key]?.data?.volume !== undefined) {
+      const logVol = state.shotLogsById[key].data.volume;
+      target.volumeMl = typeof logVol === 'number' ? Number(logVol.toFixed(1)) : logVol;
     }
+
     indexEntry.cachedAt = nowIso();
   }
 
@@ -137,6 +151,9 @@ export function createSnapshotCache(cacheDir) {
             profilesById: parsed.profilesById && typeof parsed.profilesById === 'object' ? parsed.profilesById : {},
             shotLogsById: parsed.shotLogsById && typeof parsed.shotLogsById === 'object' ? parsed.shotLogsById : {},
             shotNotesById: parsed.shotNotesById && typeof parsed.shotNotesById === 'object' ? parsed.shotNotesById : {},
+            recordedVolumesById: parsed.recordedVolumesById && typeof parsed.recordedVolumesById === 'object'
+              ? parsed.recordedVolumesById
+              : {},
           };
         }
       } catch (err) {
@@ -216,7 +233,11 @@ export function createSnapshotCache(cacheDir) {
 
     getShotLog: id => getBounded(state, state.shotLogsById, String(id)),
     setShotLog(id, parsedLog) {
-      setBounded(state, state.shotLogsById, String(id), parsedLog, nowIso(), MAX_SHOT_DETAILS_BY_ID);
+      const key = String(id);
+      setBounded(state, state.shotLogsById, key, parsedLog, nowIso(), MAX_SHOT_DETAILS_BY_ID);
+      if (parsedLog && typeof parsedLog.volume === 'number' && Number.isFinite(parsedLog.volume)) {
+        state.recordedVolumesById[key] = Number(parsedLog.volume.toFixed(1));
+      }
       return persist();
     },
 

@@ -192,16 +192,25 @@ export function registerTools(server, withClient, { cache = createNoopCache() } 
     annotations: readOnlyAnnotations,
   }, async ({ id, includeCurve, maxCurvePoints }) => {
     try {
-      const { targetId, parsed, notes } = await withClient(async client => {
+      const { targetId, parsed, notes, notesFetched } = await withClient(async client => {
         const resolvedId = id ? normalizeShotId(id) : (await client.getLatestShotId());
-        const [log, shotNotes] = await Promise.all([
+        const [logResult, notesResult] = await Promise.allSettled([
           client.getShotLog(resolvedId),
-          client.getShotNotes(resolvedId).catch(() => null),
+          client.getShotNotes(resolvedId),
         ]);
-        return { targetId: resolvedId, parsed: log, notes: shotNotes };
+        if (logResult.status === 'rejected') throw logResult.reason;
+        if (notesResult.status === 'fulfilled') {
+          return { targetId: resolvedId, parsed: logResult.value, notes: notesResult.value, notesFetched: true };
+        }
+        return {
+          targetId: resolvedId,
+          parsed: logResult.value,
+          notes: cache.getShotNotes(resolvedId)?.data ?? null,
+          notesFetched: false,
+        };
       });
       await cache.setShotLog(targetId, parsed);
-      await cache.setShotNotes(targetId, notes);
+      if (notesFetched) await cache.setShotNotes(targetId, notes);
       if (!id) await cache.setLatestShotId(targetId);
       return toolResult(formatShotAnalysis(analyzeShotData(parsed, { notes, includeCurve, maxCurvePoints })));
     } catch (err) {

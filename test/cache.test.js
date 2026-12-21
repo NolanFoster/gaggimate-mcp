@@ -71,9 +71,10 @@ test('snapshot cache persists atomically, ignores corrupt files, merges shots, a
     assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 41.2);
     assert.equal(reloaded.getFirmwareInfo().data.displayVersion, 'v1.0.0');
 
-    // Replacement notes omitting rating should clear the cached index rating.
+    // Replacement notes omitting rating and doseOut should clear rating and restore measured volume.
     await reloaded.setShotNotes('3', { id: '3', notes: 'No rating now' });
     assert.equal(reloaded.getRecentShots().data.entries[0].rating, null);
+    assert.equal(reloaded.getRecentShots().data.entries[0].volumeMl, 40);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
@@ -147,6 +148,15 @@ test('tools fall back to cached reads offline while status and writes still fail
     const analyzeOffline = await handlers.get('analyze_shot')({ includeCurve: false, maxCurvePoints: 40 });
     assert.equal(analyzeOffline.structuredContent.cached, true);
     assert.equal(analyzeOffline.structuredContent.id, '99');
+
+    // Transient notes WS failure while shot log succeeds must preserve previously cached notes.
+    await cache.setShotNotes('99', { id: '99', rating: 5, notes: 'Keep me' });
+    online = true;
+    fakeClient.getShotNotes = async () => { throw new Error('Transient WS error'); };
+    const partialLive = await handlers.get('analyze_shot')({ id: '99', includeCurve: false, maxCurvePoints: 40 });
+    assert.equal(partialLive.structuredContent.notes.notes, 'Keep me');
+    assert.equal(cache.getShotNotes('99').data.notes, 'Keep me');
+    online = false;
 
     const infoOffline = await handlers.get('get_machine_info')({});
     assert.match(infoOffline.content[0].text, /Offline \(cached snapshot/);
