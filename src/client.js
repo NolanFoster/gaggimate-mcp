@@ -7,7 +7,7 @@ import { normalizeShotId, padShotId, sanitizeExistingNotes } from './shot-notes-
 export const MAX_RESPONSE_BYTES = 64 * 1024;
 export const MAX_SHOT_LOG_BYTES = 256 * 1024;
 export const MAX_SHOT_INDEX_BYTES = 512 * 1024;
-export const SAFE_MODES = Object.freeze({ standby: 0, brew: 1, water: 3 });
+export const SAFE_MODES = Object.freeze({ standby: 0, brew: 1, steam: 2, water: 3 });
 const MODE_CODE_TO_NAME = Object.freeze({ 0: 'standby', 1: 'brew', 2: 'steam', 3: 'water', 4: 'grind' });
 const STATUS_COLLECT_WINDOW_MS = 250;
 
@@ -78,7 +78,8 @@ export class GaggimateClient {
         const detail = status.sys?.m ? ` (${status.sys.m})` : '';
         throw new Error(`Cannot change mode while machine state is "${systemState}"${detail}`);
       }
-      if (Boolean(status.process?.a) || Boolean(status.gact)) {
+      const isSteamProcess = status.m === SAFE_MODES.steam && !status.process?.s && !status.gact;
+      if (Boolean(status.gact) || (Boolean(status.process?.a) && !isSteamProcess)) {
         const label = status.gact ? 'Grinding' : (status.process?.l || 'active process');
         throw new Error(`Cannot change mode while a process is active (${label})`);
       }
@@ -106,7 +107,9 @@ export class GaggimateClient {
 
     const current = profileSelected ? await this.getStatus() : initial;
     const isDualBoiler = Boolean(current.db);
-    const expectedCode = isDualBoiler && requestedCode === SAFE_MODES.water ? SAFE_MODES.brew : requestedCode;
+    const expectedCode = isDualBoiler && (requestedCode === SAFE_MODES.steam || requestedCode === SAFE_MODES.water)
+      ? SAFE_MODES.brew
+      : requestedCode;
     const remappedByDualBoiler = expectedCode !== requestedCode;
     const previousCode = typeof current.m === 'number' ? current.m : null;
     const previousMode = previousCode !== null ? (MODE_CODE_TO_NAME[previousCode] ?? 'unknown') : 'unknown';
