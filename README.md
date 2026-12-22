@@ -9,7 +9,7 @@ A small Model Context Protocol (MCP) server for querying and managing brew profi
 - The server communicates only with the configured device address, and only over HTTP/WebSocket.
 - The configured address must be a private/link-local IP address or `localhost`; public Internet addresses, URL credentials, path prefixes, HTTPS, redirects, and other hosts are rejected.
 - The default MCP entrypoint uses **stdio** and does not open a listening port. An optional Streamable HTTP server (`src/http.js` / Docker image) opens a listening port; leave `MCP_AUTH_TOKEN` unset only on a trusted LAN, and always set a strong `MCP_AUTH_TOKEN` before exposing it through a tunnel or reverse proxy.
-- Tools declare MCP `readOnlyHint` and `destructiveHint` annotations. No physical actuator, brew, flush, heater, steam, grind, settings, OTA flashing, autotune, or bulk history deletion commands are exposed. Utility profiles (such as descale and backflush) cannot be modified or deleted.
+- Tools declare MCP `readOnlyHint` and `destructiveHint` annotations. `set_machine_mode` allows safe preheat and standby mode transitions (`standby`, `brew`, `water`) guarded by readiness, active-process, and error-warning checks. No brew, flush, pump, valve, steam (excluded because firmware auto-pulses the pump at steam temperature), grind, settings, OTA flashing, autotune, or bulk history deletion commands are exposed. Utility profiles (such as descale and backflush) cannot be modified, deleted, or selected for preheating.
 - The server deliberately does not call `GET /api/settings`: that firmware endpoint returns saved Wi-Fi and Home Assistant credentials among other settings.
 - GaggiMate's local API has no authentication in the protocol inspected. Keep the machine on a trusted LAN and secure the MCP host; do not expose its network to untrusted clients.
 
@@ -105,6 +105,9 @@ Read-only:
 - `analyze_shot`: full shot diagnosis from `.slog` telemetry + notes (defaults to latest shot; metrics, phase breakdown, observations, and optional downsampled curve).
 - `search_shots`: filter full shot history (`index.bin`) by profile, rating, date, or completion with aggregate averages.
 
+Machine control (live-only, guarded):
+- `set_machine_mode`: switch between `standby` (heater off), `brew` (wake/preheat for espresso, with optional non-utility `profileId` selection), and `water` (hot water temp; remaps to `brew` on dual-boiler machines). Waits for firmware status confirmation and returns heating progress. Refuses to change mode when not ready or while a process is active, refuses waking out of standby on error-level warnings, and excludes `steam` (auto-activates pump at steam temp in firmware) and `grind`.
+
 Tasting notes:
 - `log_shot_notes`: merge or replace bean info, dose/yield (auto-computes brew ratio), grind setting, taste balance, rating, and tasting notes for a shot (defaults to latest shot).
 
@@ -117,7 +120,7 @@ Profile management (validated strictly against the GaggiMate profile schema; uti
 
 When the GaggiMate is powered off daily, setting `CACHE_DIR` (for example `/data` mounted as a writable volume in Docker/Unraid) enables atomic snapshot caching (`snapshot.json`) with optional background sync (`CACHE_SYNC_INTERVAL_MS`, default `300000` ms, `0` disables):
 - Read tools (`list_profiles`, `get_profile`, `list_recent_shots`, `analyze_shot`, `search_shots`, and firmware info in `get_machine_info`) fall back to the cached snapshot when the machine is unreachable, clearly marking `cached: true`, `machineReachable: false`, and an offline banner with the snapshot timestamp.
-- `get_machine_status` and all write/delete tools never return cached data or silently succeed offline.
+- `get_machine_status`, `set_machine_mode`, and all write/delete tools never return cached data or silently succeed offline.
 
 ## Configuration
 

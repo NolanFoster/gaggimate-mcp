@@ -6,6 +6,15 @@ const MODE_LABELS = {
   4: 'Grind',
 };
 
+const MODE_NAME_LABELS = {
+  standby: 'Standby',
+  brew: 'Brew',
+  steam: 'Steam',
+  water: 'Water',
+  grind: 'Grind',
+  unknown: 'Unknown',
+};
+
 const WARNING_LABELS = {
   water: 'Low water',
   flush: 'Flush recommended',
@@ -92,6 +101,78 @@ export function formatMachineInfo({ firmware, scale }) {
   return {
     text: lines.join('\n'),
     data: { firmware: firmware ?? null, scale: scale ?? null },
+  };
+}
+
+export function formatModeChangeResult(result) {
+  const statusData = formatMachineStatus(result.status).data;
+  const {
+    temperatureC,
+    targetTemperatureC,
+    activeProfile,
+    waterLevelPercent,
+    activeWarnings,
+  } = statusData;
+
+  const prevLabel = MODE_NAME_LABELS[result.previousMode] ?? result.previousMode;
+  const modeLabel = MODE_NAME_LABELS[result.mode] ?? result.mode;
+
+  let heatingState = 'unknown';
+  if (result.mode === 'standby') {
+    heatingState = 'off';
+  } else if (temperatureC !== null && targetTemperatureC !== null && targetTemperatureC > 0) {
+    heatingState = temperatureC >= targetTemperatureC - 1.5 ? 'at_temperature' : 'heating';
+  }
+
+  const lines = [
+    result.changed
+      ? `**GaggiMate Mode Changed: ${prevLabel} → ${modeLabel}**`
+      : `**GaggiMate Already in ${modeLabel} Mode**`,
+  ];
+
+  if (result.remappedByDualBoiler) {
+    lines.push(`- Dual-boiler machine mapped \`${result.requestedMode}\` to **${modeLabel}** mode.`);
+  }
+  if (result.profileSelected && activeProfile) {
+    lines.push(`- Selected profile: **${activeProfile.label}** (\`${activeProfile.id}\`)`);
+  } else if (activeProfile && result.mode === 'brew') {
+    lines.push(`- Active profile: **${activeProfile.label}** (\`${activeProfile.id}\`)`);
+  }
+
+  if (result.mode === 'standby') {
+    const tempSuffix = temperatureC !== null ? ` (current temp: ${fmtNum(temperatureC)} °C)` : '';
+    lines.push(`- Heater: **off**${tempSuffix}`);
+  } else if (temperatureC !== null && targetTemperatureC !== null && targetTemperatureC > 0) {
+    const stateText = heatingState === 'at_temperature' ? 'at temperature' : 'preheating';
+    lines.push(`- Temperature: ${fmtNum(temperatureC)} °C / ${fmtNum(targetTemperatureC)} °C target (${stateText})`);
+  } else if (temperatureC !== null) {
+    lines.push(`- Temperature: ${fmtNum(temperatureC)} °C`);
+  }
+
+  if (waterLevelPercent !== null) {
+    lines.push(`- Water tank: ${waterLevelPercent}%`);
+  }
+  if (activeWarnings.length > 0) {
+    lines.push(`- Active warnings: ${activeWarnings.map(w => `[${w.severity}] ${w.label}`).join('; ')}`);
+  }
+
+  return {
+    text: lines.join('\n'),
+    data: {
+      changed: result.changed,
+      requestedMode: result.requestedMode,
+      mode: result.mode,
+      modeLabel,
+      previousMode: result.previousMode,
+      remappedByDualBoiler: result.remappedByDualBoiler,
+      profileSelected: result.profileSelected,
+      heatingState,
+      temperatureC,
+      targetTemperatureC,
+      activeProfile,
+      waterLevelPercent,
+      activeWarnings,
+    },
   };
 }
 

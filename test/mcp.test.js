@@ -121,6 +121,7 @@ function shotLogFixture() {
 }
 
 const mockNotes = new Map();
+let mockMode = 0;
 
 before(async () => {
   server = http.createServer((request, response) => {
@@ -142,14 +143,26 @@ before(async () => {
     wsServer.handleUpgrade(request, socket, head, ws => wsServer.emit('connection', ws, request));
   });
   wsServer.on('connection', socket => {
-    socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
-    setTimeout(() => {
+    socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default', puid: 'profile-1', m: mockMode }));
+    const initialTelemetryTimer = setTimeout(() => {
       if (socket.readyState === socket.OPEN) {
-        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.2, tt: 93, pr: 0.1, fl: 0 }));
+        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.2, tt: mockMode === 0 ? 0 : 93, pr: 0.1, fl: 0 }));
       }
     }, 15);
+    socket.once('close', () => clearTimeout(initialTelemetryTimer));
     socket.on('message', raw => {
       const message = JSON.parse(raw.toString());
+      if (message.tp === 'req:change-mode') {
+        clearTimeout(initialTelemetryTimer);
+        mockMode = message.mode;
+        const nextTt = mockMode === 0 ? 0 : (mockMode === 3 ? 88 : 93);
+        socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default', puid: 'profile-1', m: mockMode }));
+        setTimeout(() => {
+          if (socket.readyState === socket.OPEN) {
+            socket.send(JSON.stringify({ tp: 'evt:status', ct: 35.0, tt: nextTt, pr: 0, fl: 0 }));
+          }
+        }, 15);
+      }
       if (message.tp === 'req:profiles:list') {
         socket.send(JSON.stringify({
           tp: 'res:profiles:list',
@@ -232,6 +245,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+  try {
 
   const initialized = waitForJsonRpc(child, 1);
   send(child, {
@@ -264,6 +278,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
     'log_shot_notes',
     'manage_profile',
     'search_shots',
+    'set_machine_mode',
     'upsert_profile',
   ];
   assert.deepEqual(toolsList.result.tools.map(tool => tool.name).sort(), expectedTools);
@@ -272,6 +287,9 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }
+  assert.equal(byName.set_machine_mode.annotations?.readOnlyHint, false);
+  assert.equal(byName.set_machine_mode.annotations?.destructiveHint, false);
+  assert.equal(byName.set_machine_mode.annotations?.idempotentHint, true);
   assert.equal(byName.log_shot_notes.annotations?.readOnlyHint, false);
   assert.equal(byName.log_shot_notes.annotations?.idempotentHint, true);
   assert.equal(byName.upsert_profile.annotations?.readOnlyHint, false);
@@ -460,6 +478,41 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   assert.match(analyzeCall.result.content[0].text, /Sweet syrupy shot/);
   assert.equal(analyzeCall.result.structuredContent.curve.length, 4);
 
+  const setModePromise = waitForJsonRpc(child, 16);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 16,
+    method: 'tools/call',
+    params: { name: 'set_machine_mode', arguments: { mode: 'brew', profileId: 'profile-1' } },
+  });
+  const setModeCall = await setModePromise;
+  assert.equal(setModeCall.error, undefined, stderr);
+  assert.notEqual(setModeCall.result.isError, true);
+  assert.match(setModeCall.result.content[0].text, /Standby → Brew/);
+  assert.equal(setModeCall.result.structuredContent.mode, 'brew');
+  assert.equal(setModeCall.result.structuredContent.profileSelected, true);
+  assert.equal(setModeCall.result.structuredContent.heatingState, 'heating');
+
+  const badModeProfilePromise = waitForJsonRpc(child, 17);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 17,
+    method: 'tools/call',
+    params: { name: 'set_machine_mode', arguments: { mode: 'standby', profileId: 'profile-1' } },
+  });
+  const badModeProfileCall = await badModeProfilePromise;
+  assert.ok(badModeProfileCall.error || badModeProfileCall.result?.isError);
+
+  const badModeSteamPromise = waitForJsonRpc(child, 18);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 18,
+    method: 'tools/call',
+    params: { name: 'set_machine_mode', arguments: { mode: 'steam' } },
+  });
+  const badModeSteamCall = await badModeSteamPromise;
+  assert.ok(badModeSteamCall.error || badModeSteamCall.result?.isError);
+
   const exited = once(child, 'exit');
   child.stdin.end();
   let exitTimer;
@@ -470,4 +523,7 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
     }),
   ]).finally(() => clearTimeout(exitTimer));
   assert.equal(exitResult[0], 0);
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
 });

@@ -7,6 +7,8 @@ import { normalizeShotId, padShotId, sanitizeExistingNotes } from './shot-notes-
 export const MAX_RESPONSE_BYTES = 64 * 1024;
 export const MAX_SHOT_LOG_BYTES = 256 * 1024;
 export const MAX_SHOT_INDEX_BYTES = 512 * 1024;
+export const SAFE_MODES = Object.freeze({ standby: 0, brew: 1, water: 3 });
+const MODE_CODE_TO_NAME = Object.freeze({ 0: 'standby', 1: 'brew', 2: 'steam', 3: 'water', 4: 'grind' });
 const STATUS_COLLECT_WINDOW_MS = 250;
 
 function mergeStatusFrame(target, frame) {
@@ -59,6 +61,115 @@ export class GaggimateClient {
       socket.on('message', onMessage);
       socket.once('error', onError);
     }));
+  }
+
+  async setMode(mode, { profileId } = {}) {
+    if (!Object.hasOwn(SAFE_MODES, mode)) {
+      throw new Error(`Unsupported mode "${mode}". Allowed modes: ${Object.keys(SAFE_MODES).join(', ')}`);
+    }
+    if (profileId && mode !== 'brew') {
+      throw new Error('profileId can only be specified when switching to brew mode');
+    }
+
+    const requestedCode = SAFE_MODES[mode];
+    const initial = await this.getStatus();
+    const systemState = initial.sys?.s ?? 'unknown';
+    if (systemState !== 'ready') {
+      const detail = initial.sys?.m ? ` (${initial.sys.m})` : '';
+      throw new Error(`Cannot change mode while machine state is "${systemState}"${detail}`);
+    }
+    if (Boolean(initial.process?.a) || Boolean(initial.gact)) {
+      const label = initial.gact ? 'Grinding' : (initial.process?.l || 'active process');
+      throw new Error(`Cannot change mode while a process is active (${label})`);
+    }
+    if (requestedCode !== SAFE_MODES.standby && Array.isArray(initial.warn)) {
+      const errorWarnings = initial.warn.filter(w => w && w.a === true && w.l === 2);
+      if (errorWarnings.length > 0) {
+        const keys = errorWarnings.map(w => w.k).join(', ');
+        throw new Error(`Cannot wake machine out of standby while error-level warnings are active: ${keys}`);
+      }
+    }
+
+    const isDualBoiler = Boolean(initial.db);
+    const expectedCode = isDualBoiler && requestedCode === SAFE_MODES.water ? SAFE_MODES.brew : requestedCode;
+    const remappedByDualBoiler = expectedCode !== requestedCode;
+    const previousCode = typeof initial.m === 'number' ? initial.m : null;
+    const previousMode = previousCode !== null ? (MODE_CODE_TO_NAME[previousCode] ?? 'unknown') : 'unknown';
+    const effectiveMode = MODE_CODE_TO_NAME[expectedCode];
+
+    let profileSelected = false;
+    if (profileId) {
+      const profile = await this.getProfile(profileId);
+      if (profile.utility === true) {
+        throw new Error(`Refusing to select utility profile "${profileId}" for preheating`);
+      }
+      await this.selectProfile(profileId);
+      profileSelected = true;
+    }
+
+    let changed = false;
+    let finalStatus;
+    if (previousCode === expectedCode) {
+      finalStatus = profileSelected ? await this.getStatus() : initial;
+    } else {
+      finalStatus = await this.withSocket(socket => new Promise((resolve, reject) => {
+        const latestStatus = { ...initial };
+        let modeConfirmed = false;
+        let settleTimer = null;
+        const cleanup = () => {
+          clearTimeout(failTimer);
+          clearTimeout(settleTimer);
+          socket.off('message', onMessage);
+          socket.off('error', onError);
+        };
+        const failTimer = setTimeout(() => {
+          cleanup();
+          if (modeConfirmed) resolve(latestStatus);
+          else reject(new Error(`Timed out waiting for GaggiMate to switch to ${mode} mode`));
+        }, this.timeoutMs);
+        const onError = error => {
+          cleanup();
+          reject(error);
+        };
+        const onMessage = raw => {
+          let message;
+          try { message = JSON.parse(raw.toString()); } catch { return; }
+          if (!message || typeof message !== 'object' || message.tp !== 'evt:status') return;
+          mergeStatusFrame(latestStatus, message);
+          const hasTelemetry = typeof message.ct === 'number' && typeof message.tt === 'number';
+          if (!modeConfirmed) {
+            if (message.m !== expectedCode) return;
+            modeConfirmed = true;
+            if (hasTelemetry) {
+              cleanup();
+              resolve(latestStatus);
+              return;
+            }
+            settleTimer = setTimeout(() => {
+              cleanup();
+              resolve(latestStatus);
+            }, Math.min(STATUS_COLLECT_WINDOW_MS * 2, this.timeoutMs));
+          } else if (hasTelemetry) {
+            cleanup();
+            resolve(latestStatus);
+          }
+        };
+        socket.on('message', onMessage);
+        socket.once('error', onError);
+        socket.send(JSON.stringify({ tp: 'req:change-mode', mode: requestedCode }));
+      }));
+      changed = true;
+    }
+
+    return {
+      requestedMode: mode,
+      mode: effectiveMode,
+      previousMode,
+      changed,
+      remappedByDualBoiler,
+      profileSelected,
+      status: finalStatus,
+    };
   }
 
   async listProfiles() {
