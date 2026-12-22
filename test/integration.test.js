@@ -7,7 +7,7 @@ import { GaggimateClient, MAX_RESPONSE_BYTES } from '../src/client.js';
 import { parseRecentShotIndex } from '../src/shot-index.js';
 import { parseTimeout, validateDeviceUrl } from '../src/security.js';
 import { profileInputSchema } from '../src/profile-schema.js';
-import { formatMachineStatus, formatProfile } from '../src/formatters.js';
+import { formatMachineStatus, formatModeChangeResult, formatProfile } from '../src/formatters.js';
 
 let server;
 let wsServer;
@@ -17,6 +17,45 @@ let wsMode = 'normal';
 let oversizedChunksSent = 0;
 let oversizedStreamClosedEarly = false;
 const httpRequests = [];
+let mockMachine = {
+  m: 0,
+  sys: { s: 'ready', m: '', c: 0 },
+  p: 'Default',
+  puid: 'profile-1',
+  ct: 93.1,
+  tt: 93,
+  pr: 0.2,
+  fl: 1.4,
+  db: false,
+  gact: 0,
+  process: null,
+  warn: [],
+};
+let recordedWsMessages = [];
+let suppressPostChangeTelemetry = false;
+let flipModeAfterConfirm = null;
+let flipModeOnProfileSelect = null;
+
+function resetMockMachine() {
+  suppressPostChangeTelemetry = false;
+  flipModeAfterConfirm = null;
+  flipModeOnProfileSelect = null;
+  mockMachine = {
+    m: 0,
+    sys: { s: 'ready', m: '', c: 0 },
+    p: 'Default',
+    puid: 'profile-1',
+    ct: 93.1,
+    tt: 93,
+    pr: 0.2,
+    fl: 1.4,
+    db: false,
+    gact: 0,
+    process: null,
+    warn: [],
+  };
+  recordedWsMessages = [];
+}
 
 function putCString(buffer, offset, length, value) {
   buffer.write(value, offset, length, 'utf8');
@@ -179,14 +218,74 @@ before(async () => {
       return;
     }
 
-    socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default' }));
-    setTimeout(() => {
+    socket.send(JSON.stringify({
+      tp: 'evt:status',
+      sys: mockMachine.sys,
+      p: mockMachine.p,
+      puid: mockMachine.puid,
+      m: mockMachine.m,
+      db: mockMachine.db,
+      gact: mockMachine.gact,
+      warn: mockMachine.warn,
+    }));
+    const initialTelemetryTimer = setTimeout(() => {
       if (socket.readyState === socket.OPEN) {
-        socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.1, tt: 93, pr: 0.2, fl: 1.4 }));
+        socket.send(JSON.stringify({
+          tp: 'evt:status',
+          ct: mockMachine.ct,
+          tt: mockMachine.tt,
+          pr: mockMachine.pr,
+          fl: mockMachine.fl,
+          process: mockMachine.process,
+        }));
       }
     }, 15);
+    socket.once('close', () => clearTimeout(initialTelemetryTimer));
     socket.on('message', raw => {
       const message = JSON.parse(raw.toString());
+      recordedWsMessages.push(message);
+      if (message.tp === 'req:change-mode') {
+        clearTimeout(initialTelemetryTimer);
+        const nextMode = mockMachine.db && message.mode === 3 ? 1 : message.mode;
+        mockMachine.m = nextMode;
+        const nextTt = nextMode === 0 ? 0 : (nextMode === 3 ? 88 : 93);
+        mockMachine.tt = nextTt;
+        socket.send(JSON.stringify({
+          tp: 'evt:status',
+          sys: mockMachine.sys,
+          p: mockMachine.p,
+          puid: mockMachine.puid,
+          m: mockMachine.m,
+          db: mockMachine.db,
+          warn: mockMachine.warn,
+        }));
+        if (flipModeAfterConfirm !== null) {
+          const overrideMode = flipModeAfterConfirm;
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({ tp: 'evt:status', m: overrideMode }));
+            }
+          }, 10);
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.0, tt: 93, pr: 0, fl: 0 }));
+            }
+          }, 25);
+        } else if (!suppressPostChangeTelemetry) {
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({
+                tp: 'evt:status',
+                ct: mockMachine.ct,
+                tt: nextTt,
+                pr: 0,
+                fl: 0,
+              }));
+            }
+          }, 20);
+        }
+        return;
+      }
       if (message.tp === 'req:profiles:list') {
         socket.send(JSON.stringify({ tp: 'res:profiles:list', rid: message.rid, profiles: [
           { id: 'profile-1', label: 'Default', utility: false },
@@ -225,6 +324,24 @@ before(async () => {
           } }));
           return;
         }
+        if (message.id === 'light-roast') {
+          socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
+            id: 'light-roast',
+            label: 'Light Roast',
+            type: 'standard',
+            description: 'High temp light roast',
+            temperature: 95,
+            utility: false,
+            phases: [{
+              name: 'Extract',
+              phase: 'brew',
+              valve: 1,
+              duration: 30,
+              pump: { target: 'pressure', pressure: 8, flow: 0 },
+            }],
+          } }));
+          return;
+        }
         socket.send(JSON.stringify({ tp: 'res:profiles:load', rid: message.rid, profile: {
           id: message.id,
           label: 'Default',
@@ -255,6 +372,10 @@ before(async () => {
           socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid, error: 'Profile not found' }));
           return;
         }
+        mockMachine.puid = message.id;
+        mockMachine.p = message.id === 'light-roast' ? 'Light Roast' : 'Default';
+        if (message.id === 'light-roast') mockMachine.tt = 95;
+        if (flipModeOnProfileSelect !== null) mockMachine.m = flipModeOnProfileSelect;
         socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid }));
       }
       if (message.tp === 'req:profiles:favorite') {
@@ -603,4 +724,202 @@ test('formatProfile describes non-instant ramps with zero transition duration', 
     }],
   });
   assert.match(volRamp.text, /ramp ease-out auto span from volumetric target \(volumetric, adaptive\)/);
+});
+
+test('setMode switches modes with telemetry wait, idempotency, profile selection, dual-boiler mapping, and safety guards', async () => {
+  try {
+    // 1. standby -> brew waits for mode + post-change telemetry
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.ct = 32.0;
+    mockMachine.tt = 0;
+    const wakeResult = await client.setMode('brew');
+    assert.equal(wakeResult.changed, true);
+    assert.equal(wakeResult.previousMode, 'standby');
+    assert.equal(wakeResult.mode, 'brew');
+    assert.equal(wakeResult.remappedByDualBoiler, false);
+    assert.equal(wakeResult.profileSelected, false);
+    assert.equal(wakeResult.status.tt, 93);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 1);
+    assert.equal(recordedWsMessages.find(m => m.tp === 'req:change-mode').mode, 1);
+    const wakeFormatted = formatModeChangeResult(wakeResult);
+    assert.equal(wakeFormatted.data.heatingState, 'heating');
+    assert.match(wakeFormatted.text, /Standby → Brew/);
+    assert.match(wakeFormatted.text, /32 °C \/ 93 °C target \(preheating\)/);
+
+    // 2. Idempotent brew -> brew does not send req:change-mode
+    recordedWsMessages = [];
+    const sameResult = await client.setMode('brew');
+    assert.equal(sameResult.changed, false);
+    assert.equal(sameResult.previousMode, 'brew');
+    assert.equal(sameResult.mode, 'brew');
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+    const sameFormatted = formatModeChangeResult(sameResult);
+    assert.match(sameFormatted.text, /Already in Brew Mode/);
+
+    // 3. brew with non-utility profileId selects profile and switches mode
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.ct = 94.0;
+    mockMachine.tt = 0;
+    const withProfile = await client.setMode('brew', { profileId: 'light-roast' });
+    assert.equal(withProfile.profileSelected, true);
+    assert.equal(withProfile.changed, true);
+    assert.equal(withProfile.status.puid, 'light-roast');
+    assert.ok(recordedWsMessages.some(m => m.tp === 'req:profiles:select' && m.id === 'light-roast'));
+    assert.ok(recordedWsMessages.some(m => m.tp === 'req:change-mode' && m.mode === 1));
+    const profileFormatted = formatModeChangeResult(withProfile);
+    assert.match(profileFormatted.text, /Selected profile: \*\*Light Roast\*\* \(`light-roast`\)/);
+
+    // 4. brew -> brew with profileId refreshes status without sending req:change-mode
+    resetMockMachine();
+    mockMachine.m = 1;
+    mockMachine.ct = 94.2;
+    mockMachine.tt = 93;
+    const refreshProfile = await client.setMode('brew', { profileId: 'light-roast' });
+    assert.equal(refreshProfile.changed, false);
+    assert.equal(refreshProfile.profileSelected, true);
+    assert.equal(refreshProfile.status.puid, 'light-roast');
+    assert.equal(refreshProfile.status.tt, 95);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+    assert.equal(formatModeChangeResult(refreshProfile).data.heatingState, 'at_temperature');
+
+    // 5. Utility profileId rejected before selecting or changing mode
+    resetMockMachine();
+    mockMachine.m = 0;
+    await assert.rejects(() => client.setMode('brew', { profileId: 'descale' }), /Refusing to select utility profile/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:profiles:select').length, 0);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    // 6. Non-error warning (l: 1) does NOT block waking to brew
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.warn = [{ k: 'flush', l: 1, a: true }];
+    const warnResult = await client.setMode('brew');
+    assert.equal(warnResult.changed, true);
+    assert.match(formatModeChangeResult(warnResult).text, /\[warning\] Flush recommended/);
+
+    // 7. Error-level warning (l: 2) blocks waking to brew/water, allows standby
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.warn = [{ k: 'water', l: 2, a: true }];
+    await assert.rejects(() => client.setMode('brew'), /error-level warnings are active: water/);
+    await assert.rejects(() => client.setMode('water'), /error-level warnings are active: water/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    mockMachine.m = 1;
+    const sleepResult = await client.setMode('standby');
+    assert.equal(sleepResult.changed, true);
+    assert.equal(sleepResult.mode, 'standby');
+    assert.equal(formatModeChangeResult(sleepResult).data.heatingState, 'off');
+    assert.match(formatModeChangeResult(sleepResult).text, /Heater: \*\*off\*\*/);
+
+    // 8. Guardrails block when not ready, process active, or grinding active
+    resetMockMachine();
+    mockMachine.sys = { s: 'starting', m: 'Warming controller', c: 0 };
+    await assert.rejects(() => client.setMode('brew'), /machine state is "starting".*Warming controller/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    resetMockMachine();
+    mockMachine.process = { a: 1, s: 'brew', l: 'Extraction' };
+    await assert.rejects(() => client.setMode('standby'), /process is active \(Extraction\)/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    resetMockMachine();
+    mockMachine.gact = 1;
+    await assert.rejects(() => client.setMode('brew'), /process is active \(Grinding\)/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    // 9. Dual-boiler water mode maps to brew (m: 1)
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.db = true;
+    mockMachine.ct = 92.5;
+    const dbResult = await client.setMode('water');
+    assert.equal(dbResult.changed, true);
+    assert.equal(dbResult.requestedMode, 'water');
+    assert.equal(dbResult.mode, 'brew');
+    assert.equal(dbResult.remappedByDualBoiler, true);
+    assert.match(formatModeChangeResult(dbResult).text, /Dual-boiler machine mapped `water` to \*\*Brew\*\* mode/);
+
+    // 10. Unsupported modes and profileId with non-brew rejected
+    await assert.rejects(() => client.setMode('steam'), /Unsupported mode "steam"/);
+    await assert.rejects(() => client.setMode('grind'), /Unsupported mode "grind"/);
+    await assert.rejects(() => client.setMode('standby', { profileId: 'profile-1' }), /only be specified when switching to brew/);
+
+    // 11. Stale pre-change telemetry is cleared when post-change telemetry times out
+    resetMockMachine();
+    mockMachine.m = 1;
+    mockMachine.ct = 93.0;
+    mockMachine.tt = 93;
+    suppressPostChangeTelemetry = true;
+    const staleResult = await client.setMode('water');
+    assert.equal(staleResult.changed, true);
+    assert.equal(staleResult.mode, 'water');
+    assert.equal(staleResult.status.ct, undefined);
+    assert.equal(staleResult.status.tt, undefined);
+    const staleFormatted = formatModeChangeResult(staleResult);
+    assert.equal(staleFormatted.data.heatingState, 'unknown');
+    assert.equal(staleFormatted.data.temperatureC, null);
+    assert.equal(staleFormatted.data.targetTemperatureC, null);
+    assert.doesNotMatch(staleFormatted.text, /93 °C|at temperature|preheating|cooling/);
+
+    // 12. Over-target boiler temperature reports cooling, not at_temperature
+    const coolingFormatted = formatModeChangeResult({
+      changed: true,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'steam',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 140.0, tt: 93.0, p: 'Default', puid: 'profile-1' },
+    });
+    assert.equal(coolingFormatted.data.heatingState, 'cooling');
+    assert.match(coolingFormatted.text, /140 °C \/ 93 °C target \(cooling\)/);
+
+    const exactToleranceLow = formatModeChangeResult({
+      changed: false,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'brew',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 91.5, tt: 93.0 },
+    });
+    assert.equal(exactToleranceLow.data.heatingState, 'at_temperature');
+
+    const exactToleranceHigh = formatModeChangeResult({
+      changed: false,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'brew',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 94.5, tt: 93.0 },
+    });
+    assert.equal(exactToleranceHigh.data.heatingState, 'at_temperature');
+
+    // 13. Mode flipped away during post-confirmation window invalidates confirmation
+    resetMockMachine();
+    mockMachine.m = 1;
+    flipModeAfterConfirm = 1;
+    await assert.rejects(() => client.setMode('standby'), /Timed out waiting for GaggiMate to switch to standby mode/);
+
+    // 14. Mode flipped to standby during profile selection triggers guarded, confirmed transition
+    resetMockMachine();
+    mockMachine.m = 1;
+    mockMachine.ct = 94.0;
+    mockMachine.tt = 93;
+    flipModeOnProfileSelect = 0;
+    const flippedDuringSelect = await client.setMode('brew', { profileId: 'light-roast' });
+    assert.equal(flippedDuringSelect.changed, true);
+    assert.equal(flippedDuringSelect.previousMode, 'standby');
+    assert.equal(flippedDuringSelect.mode, 'brew');
+    assert.equal(flippedDuringSelect.profileSelected, true);
+    assert.equal(flippedDuringSelect.status.m, 1);
+    assert.equal(flippedDuringSelect.status.puid, 'light-roast');
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode' && m.mode === 1).length, 1);
+  } finally {
+    resetMockMachine();
+  }
 });

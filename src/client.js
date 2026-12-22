@@ -7,6 +7,8 @@ import { normalizeShotId, padShotId, sanitizeExistingNotes } from './shot-notes-
 export const MAX_RESPONSE_BYTES = 64 * 1024;
 export const MAX_SHOT_LOG_BYTES = 256 * 1024;
 export const MAX_SHOT_INDEX_BYTES = 512 * 1024;
+export const SAFE_MODES = Object.freeze({ standby: 0, brew: 1, water: 3 });
+const MODE_CODE_TO_NAME = Object.freeze({ 0: 'standby', 1: 'brew', 2: 'steam', 3: 'water', 4: 'grind' });
 const STATUS_COLLECT_WINDOW_MS = 250;
 
 function mergeStatusFrame(target, frame) {
@@ -59,6 +61,153 @@ export class GaggimateClient {
       socket.on('message', onMessage);
       socket.once('error', onError);
     }));
+  }
+
+  async setMode(mode, { profileId } = {}) {
+    if (!Object.hasOwn(SAFE_MODES, mode)) {
+      throw new Error(`Unsupported mode "${mode}". Allowed modes: ${Object.keys(SAFE_MODES).join(', ')}`);
+    }
+    if (profileId && mode !== 'brew') {
+      throw new Error('profileId can only be specified when switching to brew mode');
+    }
+
+    const requestedCode = SAFE_MODES[mode];
+    const assertSafeModeTransition = status => {
+      const systemState = status.sys?.s ?? 'unknown';
+      if (systemState !== 'ready') {
+        const detail = status.sys?.m ? ` (${status.sys.m})` : '';
+        throw new Error(`Cannot change mode while machine state is "${systemState}"${detail}`);
+      }
+      if (Boolean(status.process?.a) || Boolean(status.gact)) {
+        const label = status.gact ? 'Grinding' : (status.process?.l || 'active process');
+        throw new Error(`Cannot change mode while a process is active (${label})`);
+      }
+      if (requestedCode !== SAFE_MODES.standby && Array.isArray(status.warn)) {
+        const errorWarnings = status.warn.filter(w => w && w.a === true && w.l === 2);
+        if (errorWarnings.length > 0) {
+          const keys = errorWarnings.map(w => w.k).join(', ');
+          throw new Error(`Cannot wake machine out of standby while error-level warnings are active: ${keys}`);
+        }
+      }
+    };
+
+    const initial = await this.getStatus();
+    assertSafeModeTransition(initial);
+
+    let profileSelected = false;
+    if (profileId) {
+      const profile = await this.getProfile(profileId);
+      if (profile.utility === true) {
+        throw new Error(`Refusing to select utility profile "${profileId}" for preheating`);
+      }
+      await this.selectProfile(profileId);
+      profileSelected = true;
+    }
+
+    const current = profileSelected ? await this.getStatus() : initial;
+    const isDualBoiler = Boolean(current.db);
+    const expectedCode = isDualBoiler && requestedCode === SAFE_MODES.water ? SAFE_MODES.brew : requestedCode;
+    const remappedByDualBoiler = expectedCode !== requestedCode;
+    const previousCode = typeof current.m === 'number' ? current.m : null;
+    const previousMode = previousCode !== null ? (MODE_CODE_TO_NAME[previousCode] ?? 'unknown') : 'unknown';
+    const effectiveMode = MODE_CODE_TO_NAME[expectedCode];
+
+    let changed = false;
+    let finalStatus;
+    if (previousCode === expectedCode) {
+      finalStatus = current;
+    } else {
+      if (profileSelected) assertSafeModeTransition(current);
+      finalStatus = await this.withSocket(socket => new Promise((resolve, reject) => {
+        const latestStatus = { ...current };
+        delete latestStatus.ct;
+        delete latestStatus.tt;
+        let modeConfirmed = false;
+        let gotPostChangeTelemetry = false;
+        let settleTimer = null;
+        const cleanup = () => {
+          clearTimeout(failTimer);
+          clearTimeout(settleTimer);
+          socket.off('message', onMessage);
+          socket.off('error', onError);
+        };
+        const resolveConfirmed = () => {
+          cleanup();
+          if (!modeConfirmed || latestStatus.m !== expectedCode) {
+            const observed = typeof latestStatus.m === 'number'
+              ? (MODE_CODE_TO_NAME[latestStatus.m] ?? `mode ${latestStatus.m}`)
+              : 'unknown';
+            reject(new Error(`GaggiMate changed to ${observed} mode while confirming ${mode} mode`));
+            return;
+          }
+          if (!gotPostChangeTelemetry) {
+            delete latestStatus.ct;
+            delete latestStatus.tt;
+          }
+          resolve(latestStatus);
+        };
+        const failTimer = setTimeout(() => {
+          if (modeConfirmed && latestStatus.m === expectedCode) resolveConfirmed();
+          else {
+            cleanup();
+            reject(new Error(`Timed out waiting for GaggiMate to switch to ${mode} mode`));
+          }
+        }, this.timeoutMs);
+        const onError = error => {
+          cleanup();
+          reject(error);
+        };
+        const onMessage = raw => {
+          let message;
+          try { message = JSON.parse(raw.toString()); } catch { return; }
+          if (!message || typeof message !== 'object' || message.tp !== 'evt:status') return;
+          const hasTelemetry = typeof message.ct === 'number' && typeof message.tt === 'number';
+          mergeStatusFrame(latestStatus, message);
+          if (modeConfirmed && typeof message.m === 'number' && message.m !== expectedCode) {
+            modeConfirmed = false;
+            gotPostChangeTelemetry = false;
+            clearTimeout(settleTimer);
+            settleTimer = null;
+            delete latestStatus.ct;
+            delete latestStatus.tt;
+            return;
+          }
+          if (!modeConfirmed) {
+            if (message.m !== expectedCode) {
+              delete latestStatus.ct;
+              delete latestStatus.tt;
+              return;
+            }
+            modeConfirmed = true;
+            if (hasTelemetry) {
+              gotPostChangeTelemetry = true;
+              resolveConfirmed();
+              return;
+            }
+            delete latestStatus.ct;
+            delete latestStatus.tt;
+            settleTimer = setTimeout(resolveConfirmed, Math.min(STATUS_COLLECT_WINDOW_MS * 2, this.timeoutMs));
+          } else if (hasTelemetry) {
+            gotPostChangeTelemetry = true;
+            resolveConfirmed();
+          }
+        };
+        socket.on('message', onMessage);
+        socket.once('error', onError);
+        socket.send(JSON.stringify({ tp: 'req:change-mode', mode: requestedCode }));
+      }));
+      changed = true;
+    }
+
+    return {
+      requestedMode: mode,
+      mode: effectiveMode,
+      previousMode,
+      changed,
+      remappedByDualBoiler,
+      profileSelected,
+      status: finalStatus,
+    };
   }
 
   async listProfiles() {

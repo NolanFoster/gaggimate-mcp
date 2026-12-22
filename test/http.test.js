@@ -233,7 +233,7 @@ test('healthz, routing, and HTTP methods behave correctly', async () => {
   });
   assert.equal(aliasPath.status, 200);
   const aliasJson = await aliasPath.json();
-  assert.equal(aliasJson.result.tools.length, 11);
+  assert.equal(aliasJson.result.tools.length, 12);
 });
 
 test('invalid JSON returns 400 JSON-RPC parse error', async () => {
@@ -279,6 +279,7 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
     'log_shot_notes',
     'manage_profile',
     'search_shots',
+    'set_machine_mode',
     'upsert_profile',
   ]);
   const byName = Object.fromEntries(toolsRes.json.result.tools.map(t => [t.name, t]));
@@ -286,6 +287,9 @@ test('Streamable HTTP MCP lists and executes read-only tools with full and JSON-
     assert.equal(byName[name].annotations?.readOnlyHint, true);
     assert.equal(byName[name].annotations?.destructiveHint, false);
   }
+  assert.equal(byName.set_machine_mode.annotations?.readOnlyHint, false);
+  assert.equal(byName.set_machine_mode.annotations?.destructiveHint, false);
+  assert.equal(byName.set_machine_mode.annotations?.idempotentHint, true);
   assert.equal(byName.upsert_profile.annotations?.readOnlyHint, false);
   assert.equal(byName.manage_profile.annotations?.idempotentHint, true);
   assert.equal(byName.delete_profile.annotations?.destructiveHint, true);
@@ -397,7 +401,7 @@ test('MCP_AUTH_TOKEN enforces constant-time Bearer auth on MCP routes while keep
     });
     assert.equal(validAuth.status, 200);
     const json = await validAuth.json();
-    assert.equal(json.result.tools.length, 11);
+    assert.equal(json.result.tools.length, 12);
   } finally {
     if (child.exitCode === null) {
       const exited = once(child, 'exit');

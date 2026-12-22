@@ -3,6 +3,7 @@ import { createNoopCache } from './cache.js';
 import {
   formatMachineInfo,
   formatMachineStatus,
+  formatModeChangeResult,
   formatProfile,
   formatProfilesList,
   formatRecentShots,
@@ -54,12 +55,32 @@ function validateProfile(candidate) {
   return profileInputSchema.parse(candidate);
 }
 
+const setMachineModeInputSchema = z.object({
+  mode: z.enum(['standby', 'brew', 'water']).describe('Target mode: "brew" (wake/preheat for espresso), "water" (hot water temp; maps to brew on dual-boiler machines), or "standby" (sleep / heater off). Steam and grind modes are excluded for safety.'),
+  profileId: profileIdSchema.optional().describe('Optional non-utility profile ID to select before preheating (only valid when mode is "brew").'),
+}).superRefine((value, ctx) => {
+  if (value.profileId && value.mode !== 'brew') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: '`profileId` can only be specified when `mode` is "brew".',
+    });
+  }
+});
+
 export function registerTools(server, withClient, { cache = createNoopCache() } = {}) {
   server.registerTool('get_machine_status', {
     description: 'Get the GaggiMate machine current live state, active profile, temperature/pressure/flow telemetry, scale weight, water level, process progress, and active warnings. Always live (never cached).',
     inputSchema: {},
     annotations: readOnlyAnnotations,
   }, async () => toolResult(formatMachineStatus(await withClient(client => client.getStatus()))));
+
+  server.registerTool('set_machine_mode', {
+    description: 'Switch the GaggiMate machine mode to wake/preheat ("brew" or "water") or put it to sleep with the heater off ("standby"). Optionally select a non-utility profile when switching to "brew" mode. Never starts brewing, pumping, steaming, or dispensing. Always live (never cached).',
+    inputSchema: setMachineModeInputSchema,
+    annotations: writeIdempotentAnnotations,
+  }, async ({ mode, profileId }) => toolResult(formatModeChangeResult(
+    await withClient(client => client.setMode(mode, { profileId })),
+  )));
 
   server.registerTool('get_machine_info', {
     description: 'Get GaggiMate hardware, display/controller firmware versions, update availability, and Bluetooth scale info. Falls back to cached firmware info when the machine is powered off and CACHE_DIR is enabled.',
