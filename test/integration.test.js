@@ -32,8 +32,10 @@ let mockMachine = {
   warn: [],
 };
 let recordedWsMessages = [];
+let suppressPostChangeTelemetry = false;
 
 function resetMockMachine() {
+  suppressPostChangeTelemetry = false;
   mockMachine = {
     m: 0,
     sys: { s: 'ready', m: '', c: 0 },
@@ -253,17 +255,19 @@ before(async () => {
           db: mockMachine.db,
           warn: mockMachine.warn,
         }));
-        setTimeout(() => {
-          if (socket.readyState === socket.OPEN) {
-            socket.send(JSON.stringify({
-              tp: 'evt:status',
-              ct: mockMachine.ct,
-              tt: nextTt,
-              pr: 0,
-              fl: 0,
-            }));
-          }
-        }, 20);
+        if (!suppressPostChangeTelemetry) {
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({
+                tp: 'evt:status',
+                ct: mockMachine.ct,
+                tt: nextTt,
+                pr: 0,
+                fl: 0,
+              }));
+            }
+          }, 20);
+        }
         return;
       }
       if (message.tp === 'req:profiles:list') {
@@ -825,6 +829,23 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
     await assert.rejects(() => client.setMode('steam'), /Unsupported mode "steam"/);
     await assert.rejects(() => client.setMode('grind'), /Unsupported mode "grind"/);
     await assert.rejects(() => client.setMode('standby', { profileId: 'profile-1' }), /only be specified when switching to brew/);
+
+    // 11. Stale pre-change telemetry is cleared when post-change telemetry times out
+    resetMockMachine();
+    mockMachine.m = 1;
+    mockMachine.ct = 93.0;
+    mockMachine.tt = 93;
+    suppressPostChangeTelemetry = true;
+    const staleResult = await client.setMode('water');
+    assert.equal(staleResult.changed, true);
+    assert.equal(staleResult.mode, 'water');
+    assert.equal(staleResult.status.ct, undefined);
+    assert.equal(staleResult.status.tt, undefined);
+    const staleFormatted = formatModeChangeResult(staleResult);
+    assert.equal(staleFormatted.data.heatingState, 'unknown');
+    assert.equal(staleFormatted.data.temperatureC, null);
+    assert.equal(staleFormatted.data.targetTemperatureC, null);
+    assert.doesNotMatch(staleFormatted.text, /93 °C|at temperature|preheating/);
   } finally {
     resetMockMachine();
   }

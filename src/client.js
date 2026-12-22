@@ -114,7 +114,10 @@ export class GaggimateClient {
     } else {
       finalStatus = await this.withSocket(socket => new Promise((resolve, reject) => {
         const latestStatus = { ...initial };
+        delete latestStatus.ct;
+        delete latestStatus.tt;
         let modeConfirmed = false;
+        let gotPostChangeTelemetry = false;
         let settleTimer = null;
         const cleanup = () => {
           clearTimeout(failTimer);
@@ -122,10 +125,20 @@ export class GaggimateClient {
           socket.off('message', onMessage);
           socket.off('error', onError);
         };
-        const failTimer = setTimeout(() => {
+        const resolveConfirmed = () => {
           cleanup();
-          if (modeConfirmed) resolve(latestStatus);
-          else reject(new Error(`Timed out waiting for GaggiMate to switch to ${mode} mode`));
+          if (!gotPostChangeTelemetry) {
+            delete latestStatus.ct;
+            delete latestStatus.tt;
+          }
+          resolve(latestStatus);
+        };
+        const failTimer = setTimeout(() => {
+          if (modeConfirmed) resolveConfirmed();
+          else {
+            cleanup();
+            reject(new Error(`Timed out waiting for GaggiMate to switch to ${mode} mode`));
+          }
         }, this.timeoutMs);
         const onError = error => {
           cleanup();
@@ -135,23 +148,29 @@ export class GaggimateClient {
           let message;
           try { message = JSON.parse(raw.toString()); } catch { return; }
           if (!message || typeof message !== 'object' || message.tp !== 'evt:status') return;
-          mergeStatusFrame(latestStatus, message);
           const hasTelemetry = typeof message.ct === 'number' && typeof message.tt === 'number';
           if (!modeConfirmed) {
-            if (message.m !== expectedCode) return;
-            modeConfirmed = true;
-            if (hasTelemetry) {
-              cleanup();
-              resolve(latestStatus);
+            mergeStatusFrame(latestStatus, message);
+            if (message.m !== expectedCode) {
+              delete latestStatus.ct;
+              delete latestStatus.tt;
               return;
             }
-            settleTimer = setTimeout(() => {
-              cleanup();
-              resolve(latestStatus);
-            }, Math.min(STATUS_COLLECT_WINDOW_MS * 2, this.timeoutMs));
-          } else if (hasTelemetry) {
-            cleanup();
-            resolve(latestStatus);
+            modeConfirmed = true;
+            if (hasTelemetry) {
+              gotPostChangeTelemetry = true;
+              resolveConfirmed();
+              return;
+            }
+            delete latestStatus.ct;
+            delete latestStatus.tt;
+            settleTimer = setTimeout(resolveConfirmed, Math.min(STATUS_COLLECT_WINDOW_MS * 2, this.timeoutMs));
+          } else {
+            mergeStatusFrame(latestStatus, message);
+            if (hasTelemetry) {
+              gotPostChangeTelemetry = true;
+              resolveConfirmed();
+            }
           }
         };
         socket.on('message', onMessage);
