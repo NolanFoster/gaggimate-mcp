@@ -845,7 +845,42 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
     assert.equal(staleFormatted.data.heatingState, 'unknown');
     assert.equal(staleFormatted.data.temperatureC, null);
     assert.equal(staleFormatted.data.targetTemperatureC, null);
-    assert.doesNotMatch(staleFormatted.text, /93 °C|at temperature|preheating/);
+    assert.doesNotMatch(staleFormatted.text, /93 °C|at temperature|preheating|cooling/);
+
+    // 12. Over-target boiler temperature reports cooling, not at_temperature
+    const coolingFormatted = formatModeChangeResult({
+      changed: true,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'steam',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 140.0, tt: 93.0, p: 'Default', puid: 'profile-1' },
+    });
+    assert.equal(coolingFormatted.data.heatingState, 'cooling');
+    assert.match(coolingFormatted.text, /140 °C \/ 93 °C target \(cooling\)/);
+
+    const exactToleranceLow = formatModeChangeResult({
+      changed: false,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'brew',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 91.5, tt: 93.0 },
+    });
+    assert.equal(exactToleranceLow.data.heatingState, 'at_temperature');
+
+    const exactToleranceHigh = formatModeChangeResult({
+      changed: false,
+      requestedMode: 'brew',
+      mode: 'brew',
+      previousMode: 'brew',
+      remappedByDualBoiler: false,
+      profileSelected: false,
+      status: { m: 1, ct: 94.5, tt: 93.0 },
+    });
+    assert.equal(exactToleranceHigh.data.heatingState, 'at_temperature');
   } finally {
     resetMockMachine();
   }

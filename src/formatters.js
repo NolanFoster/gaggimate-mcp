@@ -121,7 +121,11 @@ export function formatModeChangeResult(result) {
   if (result.mode === 'standby') {
     heatingState = 'off';
   } else if (temperatureC !== null && targetTemperatureC !== null && targetTemperatureC > 0) {
-    heatingState = temperatureC >= targetTemperatureC - 1.5 ? 'at_temperature' : 'heating';
+    if (Math.abs(temperatureC - targetTemperatureC) <= 1.5) {
+      heatingState = 'at_temperature';
+    } else {
+      heatingState = temperatureC > targetTemperatureC ? 'cooling' : 'heating';
+    }
   }
 
   const lines = [
@@ -143,7 +147,11 @@ export function formatModeChangeResult(result) {
     const tempSuffix = temperatureC !== null ? ` (current temp: ${fmtNum(temperatureC)} °C)` : '';
     lines.push(`- Heater: **off**${tempSuffix}`);
   } else if (temperatureC !== null && targetTemperatureC !== null && targetTemperatureC > 0) {
-    const stateText = heatingState === 'at_temperature' ? 'at temperature' : 'preheating';
+    const stateText = {
+      at_temperature: 'at temperature',
+      cooling: 'cooling',
+      heating: 'preheating',
+    }[heatingState];
     lines.push(`- Temperature: ${fmtNum(temperatureC)} °C / ${fmtNum(targetTemperatureC)} °C target (${stateText})`);
   } else if (temperatureC !== null) {
     lines.push(`- Temperature: ${fmtNum(temperatureC)} °C`);
