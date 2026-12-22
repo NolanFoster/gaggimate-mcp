@@ -72,30 +72,27 @@ export class GaggimateClient {
     }
 
     const requestedCode = SAFE_MODES[mode];
-    const initial = await this.getStatus();
-    const systemState = initial.sys?.s ?? 'unknown';
-    if (systemState !== 'ready') {
-      const detail = initial.sys?.m ? ` (${initial.sys.m})` : '';
-      throw new Error(`Cannot change mode while machine state is "${systemState}"${detail}`);
-    }
-    if (Boolean(initial.process?.a) || Boolean(initial.gact)) {
-      const label = initial.gact ? 'Grinding' : (initial.process?.l || 'active process');
-      throw new Error(`Cannot change mode while a process is active (${label})`);
-    }
-    if (requestedCode !== SAFE_MODES.standby && Array.isArray(initial.warn)) {
-      const errorWarnings = initial.warn.filter(w => w && w.a === true && w.l === 2);
-      if (errorWarnings.length > 0) {
-        const keys = errorWarnings.map(w => w.k).join(', ');
-        throw new Error(`Cannot wake machine out of standby while error-level warnings are active: ${keys}`);
+    const assertSafeModeTransition = status => {
+      const systemState = status.sys?.s ?? 'unknown';
+      if (systemState !== 'ready') {
+        const detail = status.sys?.m ? ` (${status.sys.m})` : '';
+        throw new Error(`Cannot change mode while machine state is "${systemState}"${detail}`);
       }
-    }
+      if (Boolean(status.process?.a) || Boolean(status.gact)) {
+        const label = status.gact ? 'Grinding' : (status.process?.l || 'active process');
+        throw new Error(`Cannot change mode while a process is active (${label})`);
+      }
+      if (requestedCode !== SAFE_MODES.standby && Array.isArray(status.warn)) {
+        const errorWarnings = status.warn.filter(w => w && w.a === true && w.l === 2);
+        if (errorWarnings.length > 0) {
+          const keys = errorWarnings.map(w => w.k).join(', ');
+          throw new Error(`Cannot wake machine out of standby while error-level warnings are active: ${keys}`);
+        }
+      }
+    };
 
-    const isDualBoiler = Boolean(initial.db);
-    const expectedCode = isDualBoiler && requestedCode === SAFE_MODES.water ? SAFE_MODES.brew : requestedCode;
-    const remappedByDualBoiler = expectedCode !== requestedCode;
-    const previousCode = typeof initial.m === 'number' ? initial.m : null;
-    const previousMode = previousCode !== null ? (MODE_CODE_TO_NAME[previousCode] ?? 'unknown') : 'unknown';
-    const effectiveMode = MODE_CODE_TO_NAME[expectedCode];
+    const initial = await this.getStatus();
+    assertSafeModeTransition(initial);
 
     let profileSelected = false;
     if (profileId) {
@@ -107,13 +104,22 @@ export class GaggimateClient {
       profileSelected = true;
     }
 
+    const current = profileSelected ? await this.getStatus() : initial;
+    const isDualBoiler = Boolean(current.db);
+    const expectedCode = isDualBoiler && requestedCode === SAFE_MODES.water ? SAFE_MODES.brew : requestedCode;
+    const remappedByDualBoiler = expectedCode !== requestedCode;
+    const previousCode = typeof current.m === 'number' ? current.m : null;
+    const previousMode = previousCode !== null ? (MODE_CODE_TO_NAME[previousCode] ?? 'unknown') : 'unknown';
+    const effectiveMode = MODE_CODE_TO_NAME[expectedCode];
+
     let changed = false;
     let finalStatus;
     if (previousCode === expectedCode) {
-      finalStatus = profileSelected ? await this.getStatus() : initial;
+      finalStatus = current;
     } else {
+      if (profileSelected) assertSafeModeTransition(current);
       finalStatus = await this.withSocket(socket => new Promise((resolve, reject) => {
-        const latestStatus = { ...initial };
+        const latestStatus = { ...current };
         delete latestStatus.ct;
         delete latestStatus.tt;
         let modeConfirmed = false;

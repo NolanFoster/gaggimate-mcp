@@ -34,10 +34,12 @@ let mockMachine = {
 let recordedWsMessages = [];
 let suppressPostChangeTelemetry = false;
 let flipModeAfterConfirm = null;
+let flipModeOnProfileSelect = null;
 
 function resetMockMachine() {
   suppressPostChangeTelemetry = false;
   flipModeAfterConfirm = null;
+  flipModeOnProfileSelect = null;
   mockMachine = {
     m: 0,
     sys: { s: 'ready', m: '', c: 0 },
@@ -373,6 +375,7 @@ before(async () => {
         mockMachine.puid = message.id;
         mockMachine.p = message.id === 'light-roast' ? 'Light Roast' : 'Default';
         if (message.id === 'light-roast') mockMachine.tt = 95;
+        if (flipModeOnProfileSelect !== null) mockMachine.m = flipModeOnProfileSelect;
         socket.send(JSON.stringify({ tp: 'res:profiles:select', rid: message.rid }));
       }
       if (message.tp === 'req:profiles:favorite') {
@@ -901,6 +904,21 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
     mockMachine.m = 1;
     flipModeAfterConfirm = 1;
     await assert.rejects(() => client.setMode('standby'), /Timed out waiting for GaggiMate to switch to standby mode/);
+
+    // 14. Mode flipped to standby during profile selection triggers guarded, confirmed transition
+    resetMockMachine();
+    mockMachine.m = 1;
+    mockMachine.ct = 94.0;
+    mockMachine.tt = 93;
+    flipModeOnProfileSelect = 0;
+    const flippedDuringSelect = await client.setMode('brew', { profileId: 'light-roast' });
+    assert.equal(flippedDuringSelect.changed, true);
+    assert.equal(flippedDuringSelect.previousMode, 'standby');
+    assert.equal(flippedDuringSelect.mode, 'brew');
+    assert.equal(flippedDuringSelect.profileSelected, true);
+    assert.equal(flippedDuringSelect.status.m, 1);
+    assert.equal(flippedDuringSelect.status.puid, 'light-roast');
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode' && m.mode === 1).length, 1);
   } finally {
     resetMockMachine();
   }
