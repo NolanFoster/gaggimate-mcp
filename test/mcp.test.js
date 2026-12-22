@@ -155,7 +155,7 @@ before(async () => {
       if (message.tp === 'req:change-mode') {
         clearTimeout(initialTelemetryTimer);
         mockMode = message.mode;
-        const nextTt = mockMode === 0 ? 0 : (mockMode === 3 ? 88 : 93);
+        const nextTt = mockMode === 0 ? 0 : (mockMode === 2 ? 140 : (mockMode === 3 ? 88 : 93));
         socket.send(JSON.stringify({ tp: 'evt:status', sys: { s: 'ready', m: '', c: 0 }, p: 'Default', puid: 'profile-1', m: mockMode }));
         setTimeout(() => {
           if (socket.readyState === socket.OPEN) {
@@ -503,15 +503,38 @@ test('stdio MCP transport lists and executes read-only device tools end-to-end',
   const badModeProfileCall = await badModeProfilePromise;
   assert.ok(badModeProfileCall.error || badModeProfileCall.result?.isError);
 
-  const badModeSteamPromise = waitForJsonRpc(child, 18);
+  const steamModePromise = waitForJsonRpc(child, 18);
   send(child, {
     jsonrpc: '2.0',
     id: 18,
     method: 'tools/call',
     params: { name: 'set_machine_mode', arguments: { mode: 'steam' } },
   });
-  const badModeSteamCall = await badModeSteamPromise;
-  assert.ok(badModeSteamCall.error || badModeSteamCall.result?.isError);
+  const steamModeCall = await steamModePromise;
+  assert.equal(steamModeCall.error, undefined, stderr);
+  assert.notEqual(steamModeCall.result.isError, true);
+  assert.equal(steamModeCall.result.structuredContent.mode, 'steam');
+  assert.equal(steamModeCall.result.structuredContent.targetTemperatureC, 140);
+
+  const badSteamProfilePromise = waitForJsonRpc(child, 19);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 19,
+    method: 'tools/call',
+    params: { name: 'set_machine_mode', arguments: { mode: 'steam', profileId: 'profile-1' } },
+  });
+  const badSteamProfileCall = await badSteamProfilePromise;
+  assert.ok(badSteamProfileCall.error || badSteamProfileCall.result?.isError);
+
+  const badModeGrindPromise = waitForJsonRpc(child, 20);
+  send(child, {
+    jsonrpc: '2.0',
+    id: 20,
+    method: 'tools/call',
+    params: { name: 'set_machine_mode', arguments: { mode: 'grind' } },
+  });
+  const badModeGrindCall = await badModeGrindPromise;
+  assert.ok(badModeGrindCall.error || badModeGrindCall.result?.isError);
 
   const exited = once(child, 'exit');
   child.stdin.end();

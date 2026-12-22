@@ -246,9 +246,9 @@ before(async () => {
       recordedWsMessages.push(message);
       if (message.tp === 'req:change-mode') {
         clearTimeout(initialTelemetryTimer);
-        const nextMode = mockMachine.db && message.mode === 3 ? 1 : message.mode;
+        const nextMode = mockMachine.db && (message.mode === 2 || message.mode === 3) ? 1 : message.mode;
         mockMachine.m = nextMode;
-        const nextTt = nextMode === 0 ? 0 : (nextMode === 3 ? 88 : 93);
+        const nextTt = nextMode === 0 ? 0 : (nextMode === 2 ? 140 : (nextMode === 3 ? 88 : 93));
         mockMachine.tt = nextTt;
         socket.send(JSON.stringify({
           tp: 'evt:status',
@@ -799,11 +799,12 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
     assert.equal(warnResult.changed, true);
     assert.match(formatModeChangeResult(warnResult).text, /\[warning\] Flush recommended/);
 
-    // 7. Error-level warning (l: 2) blocks waking to brew/water, allows standby
+    // 7. Error-level warning (l: 2) blocks waking to brew/steam/water, allows standby
     resetMockMachine();
     mockMachine.m = 0;
     mockMachine.warn = [{ k: 'water', l: 2, a: true }];
     await assert.rejects(() => client.setMode('brew'), /error-level warnings are active: water/);
+    await assert.rejects(() => client.setMode('steam'), /error-level warnings are active: water/);
     await assert.rejects(() => client.setMode('water'), /error-level warnings are active: water/);
     assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
 
@@ -843,9 +844,61 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
     assert.match(formatModeChangeResult(dbResult).text, /Dual-boiler machine mapped `water` to \*\*Brew\*\* mode/);
 
     // 10. Unsupported modes and profileId with non-brew rejected
-    await assert.rejects(() => client.setMode('steam'), /Unsupported mode "steam"/);
     await assert.rejects(() => client.setMode('grind'), /Unsupported mode "grind"/);
     await assert.rejects(() => client.setMode('standby', { profileId: 'profile-1' }), /only be specified when switching to brew/);
+    await assert.rejects(() => client.setMode('steam', { profileId: 'profile-1' }), /only be specified when switching to brew/);
+
+    // 10b. Steam preheat, leaving armed SteamProcess, blocking brew/water processes, dual-boiler steam remap
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.ct = 93.0;
+    mockMachine.tt = 0;
+    const steamResult = await client.setMode('steam');
+    assert.equal(steamResult.changed, true);
+    assert.equal(steamResult.mode, 'steam');
+    assert.equal(steamResult.status.tt, 140);
+    assert.equal(formatModeChangeResult(steamResult).data.heatingState, 'heating');
+
+    resetMockMachine();
+    mockMachine.m = 2;
+    mockMachine.ct = 140.0;
+    mockMachine.tt = 140;
+    mockMachine.process = { a: 1 };
+    const exitSteamToBrew = await client.setMode('brew');
+    assert.equal(exitSteamToBrew.changed, true);
+    assert.equal(exitSteamToBrew.previousMode, 'steam');
+    assert.equal(exitSteamToBrew.mode, 'brew');
+    assert.equal(formatModeChangeResult(exitSteamToBrew).data.heatingState, 'cooling');
+
+    resetMockMachine();
+    mockMachine.m = 2;
+    mockMachine.process = { a: 1 };
+    const exitSteamToStandby = await client.setMode('standby');
+    assert.equal(exitSteamToStandby.changed, true);
+    assert.equal(exitSteamToStandby.mode, 'standby');
+
+    resetMockMachine();
+    mockMachine.m = 2;
+    mockMachine.process = { a: 1, s: 'brew', l: 'Flush' };
+    await assert.rejects(() => client.setMode('standby'), /process is active \(Flush\)/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    resetMockMachine();
+    mockMachine.m = 3;
+    mockMachine.process = { a: 1 };
+    await assert.rejects(() => client.setMode('standby'), /process is active/);
+    assert.equal(recordedWsMessages.filter(m => m.tp === 'req:change-mode').length, 0);
+
+    resetMockMachine();
+    mockMachine.m = 0;
+    mockMachine.db = true;
+    mockMachine.ct = 92.5;
+    const dbSteamResult = await client.setMode('steam');
+    assert.equal(dbSteamResult.changed, true);
+    assert.equal(dbSteamResult.requestedMode, 'steam');
+    assert.equal(dbSteamResult.mode, 'brew');
+    assert.equal(dbSteamResult.remappedByDualBoiler, true);
+    assert.match(formatModeChangeResult(dbSteamResult).text, /Dual-boiler machine mapped `steam` to \*\*Brew\*\* mode/);
 
     // 11. Stale pre-change telemetry is cleared when post-change telemetry times out
     resetMockMachine();
