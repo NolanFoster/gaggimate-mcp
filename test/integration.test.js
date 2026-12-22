@@ -33,9 +33,11 @@ let mockMachine = {
 };
 let recordedWsMessages = [];
 let suppressPostChangeTelemetry = false;
+let flipModeAfterConfirm = null;
 
 function resetMockMachine() {
   suppressPostChangeTelemetry = false;
+  flipModeAfterConfirm = null;
   mockMachine = {
     m: 0,
     sys: { s: 'ready', m: '', c: 0 },
@@ -255,7 +257,19 @@ before(async () => {
           db: mockMachine.db,
           warn: mockMachine.warn,
         }));
-        if (!suppressPostChangeTelemetry) {
+        if (flipModeAfterConfirm !== null) {
+          const overrideMode = flipModeAfterConfirm;
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({ tp: 'evt:status', m: overrideMode }));
+            }
+          }, 10);
+          setTimeout(() => {
+            if (socket.readyState === socket.OPEN) {
+              socket.send(JSON.stringify({ tp: 'evt:status', ct: 93.0, tt: 93, pr: 0, fl: 0 }));
+            }
+          }, 25);
+        } else if (!suppressPostChangeTelemetry) {
           setTimeout(() => {
             if (socket.readyState === socket.OPEN) {
               socket.send(JSON.stringify({
@@ -881,6 +895,12 @@ test('setMode switches modes with telemetry wait, idempotency, profile selection
       status: { m: 1, ct: 94.5, tt: 93.0 },
     });
     assert.equal(exactToleranceHigh.data.heatingState, 'at_temperature');
+
+    // 13. Mode flipped away during post-confirmation window invalidates confirmation
+    resetMockMachine();
+    mockMachine.m = 1;
+    flipModeAfterConfirm = 1;
+    await assert.rejects(() => client.setMode('standby'), /Timed out waiting for GaggiMate to switch to standby mode/);
   } finally {
     resetMockMachine();
   }
